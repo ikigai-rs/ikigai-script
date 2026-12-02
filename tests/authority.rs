@@ -117,7 +117,6 @@ fn writing_and_retiring_need_their_own_grants_for_that_script() {
 // ------------------------------------------------------------------ run
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_runner_without_the_run_grant_is_refused() {
     let host = host();
     publish(&host.kernel, "job", "(+ 1 2)", &[]);
@@ -186,7 +185,6 @@ fn a_runner_without_the_language_grant_is_refused() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_run_holds_only_what_both_runner_and_script_hold() {
     let host = host();
     publish(
@@ -250,7 +248,6 @@ fn a_run_holds_only_what_both_runner_and_script_hold() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn the_host_ceiling_clamps() {
     let host = host_with(
         Arc::new(MemoryBackend::new()),
@@ -285,7 +282,6 @@ fn the_host_ceiling_clamps() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_host_that_fails_closed_runs_nothing() {
     let host = host_with(
         Arc::new(MemoryBackend::new()),
@@ -304,7 +300,6 @@ fn a_host_that_fails_closed_runs_nothing() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn the_ceiling_is_asked_per_script() {
     let policy: ikigai_script::authority::CeilingPolicy = Arc::new(|name: &str| {
         if name == "trusted" {
@@ -338,7 +333,6 @@ fn the_ceiling_is_asked_per_script() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn the_publishers_exclusions_travel_with_the_script() {
     let host = host();
     let read_root = "urn:cap:fs:read:/root";
@@ -375,7 +369,6 @@ fn anonymous() -> Capability {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn an_anonymous_caller_runs_only_a_public_script() {
     let host = host();
     publish(&host.kernel, "open", "(+ 1 2)", &[("public", "true")]);
@@ -420,7 +413,6 @@ fn an_anonymous_caller_runs_only_a_public_script() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn an_anonymous_caller_reads_only_a_public_script_and_learns_nothing_else() {
     let host = host();
     publish(&host.kernel, "open", "(+ 1 2)", &[("public", "true")]);
@@ -487,7 +479,6 @@ fn an_anonymous_caller_reads_only_a_public_script_and_learns_nothing_else() {
 // ------------------------------------------------------------------ eval
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn eval_runs_under_the_callers_own_authority_and_nothing_more() {
     let host = host();
     let caller = cap(&["urn:cap:lisp"]);
@@ -571,7 +562,6 @@ fn eval_offers_only_the_language_its_floor_is_for() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn eval_saves_a_draft_only_with_that_scripts_write_grant() {
     let host = host();
     denied(call(
@@ -608,7 +598,6 @@ fn eval_saves_a_draft_only_with_that_scripts_write_grant() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn saving_a_draft_cuts_a_cached_read_of_the_script() {
     let host = host();
     publish(&host.kernel, "notes", "1", &[]);
@@ -625,7 +614,6 @@ fn saving_a_draft_cuts_a_cached_read_of_the_script() {
 // ------------------------------------------------------------------ the record
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn the_principal_is_the_capabilitys_never_the_callers() {
     // The door mints who is calling into the capability; an argument claiming otherwise is
     // never read.

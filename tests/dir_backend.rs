@@ -39,7 +39,6 @@ fn host_over(dir: &PathBuf) -> Host {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn scripts_versions_and_runs_survive_the_host() {
     let scratch = Scratch::new("survive");
     let first = {
@@ -70,7 +69,6 @@ fn scripts_versions_and_runs_survive_the_host() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_version_edited_by_hand_is_refused_by_name_and_nothing_else_breaks() {
     let scratch = Scratch::new("edited-version");
     let host = host_over(&scratch.0);
@@ -116,7 +114,6 @@ fn a_version_edited_by_hand_is_refused_by_name_and_nothing_else_breaks() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_broken_head_fails_that_script_alone() {
     let scratch = Scratch::new("broken-head");
     let host = host_over(&scratch.0);
@@ -193,7 +190,6 @@ fn an_editor_who_got_there_first_wins_and_the_writer_is_told() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_run_record_written_by_hand_is_never_overwritten() {
     let scratch = Scratch::new("hand-run");
     let host = host_over(&scratch.0);
@@ -305,7 +301,6 @@ fn a_version_digest_has_only_one_spelling() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn noncanonical_run_filenames_do_not_allocate_run_numbers() {
     let scratch = Scratch::new("canonical-run-file");
     let host = host_over(&scratch.0);

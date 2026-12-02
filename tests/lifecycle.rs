@@ -47,7 +47,6 @@ fn publish_then_fetch_without_running() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_result_is_the_scripts_answer_and_runs_each_time_unless_it_opts_in() {
     let host = host();
     publish(&host.kernel, "live", "(+ 1 2)", &[]);
@@ -87,7 +86,6 @@ fn a_result_is_the_scripts_answer_and_runs_each_time_unless_it_opts_in() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn the_host_cuts_the_authority_thread_when_it_changes_a_ceiling() {
     let ceiling = Arc::new(Mutex::new(Ceiling::unbounded()));
     let policy: CeilingPolicy = {
@@ -114,7 +112,6 @@ fn the_host_cuts_the_authority_thread_when_it_changes_a_ceiling() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn data_reaches_the_script_as_input_never_as_code() {
     let host = host();
     publish(
@@ -135,7 +132,6 @@ fn data_reaches_the_script_as_input_never_as_code() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_run_for_effects_is_recorded() {
     let host = host();
     let version = publish(
@@ -196,7 +192,6 @@ fn a_run_for_effects_is_recorded() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_failed_run_is_recorded_and_its_error_keeps_its_type() {
     let host = host();
     // Declares nothing beyond Lisp, so the vault refuses it.
@@ -231,7 +226,6 @@ fn a_failed_run_is_recorded_and_its_error_keeps_its_type() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn republishing_makes_a_new_version_and_the_old_one_stays() {
     let host = host();
     let first = publish(&host.kernel, "evolving", "1", &[]);
@@ -294,7 +288,6 @@ fn if_version_refuses_a_write_that_lost_a_race() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_retired_script_is_readable_and_never_runs() {
     let host = host();
     let version = publish(&host.kernel, "old", "1", &[]);
@@ -352,7 +345,6 @@ fn a_draft_is_saved_but_does_not_run() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn the_catalog_lists_state_version_and_last_run() {
     let host = host();
     publish(&host.kernel, "a", "1", &[]);
@@ -542,7 +534,6 @@ fn a_cached_fallback_over_a_hidden_draft_version_is_cut_by_the_publish() {
 /// The compiled form and a run as a read answer NotFound for a script nobody may see yet,
 /// and that absence is the script's state as well: a publish must reach a fallback over it.
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_cached_fallback_over_a_missing_compiled_form_or_result_is_cut_by_the_publish() {
     for part in ["compiled", "result"] {
         let host = host();
@@ -600,7 +591,6 @@ fn fallback_cached(host: &Host, of: &str) -> bool {
 /// `…:run:{id}`'s NotFound must be cut by the run that records that id. The record hangs from
 /// `urn:script:{name}:runs`, the thread the kernel cuts after a successful Sink to it.
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_cached_fallback_over_a_run_not_yet_recorded_is_cut_by_the_run() {
     let (host, record) = fallback_over_run_one("fine", "(+ 1 1)");
     ok(&host.kernel, Verb::Sink, "urn:script:fine:runs", &[]);

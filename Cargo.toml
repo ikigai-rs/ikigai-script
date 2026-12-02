@@ -82,13 +82,8 @@ ikigai-conformance = "0.16.0"
 # The evaluator, through the kernel, as a host would mount it. The LIBRARY never links
 # Steel: a script reaches `urn:lisp:eval` as a sub-request, so the language is a resource.
 # 0.5.0 is the published core 0.3 line; **0.6.0 since ledger #3914** is the core 0.4 line.
-# ⚠ **SET ASIDE since ledger #4637 (the core 0.5 cascade), waiting for ikigai-lisp on core 0.5.**
-# ikigai-lisp 0.6.0 is on core 0.4 and has no core-0.5 release yet. Every test that used it passes core
-# types across the kernel (its builtins ARE kernel requests, issued under the run's capability), so it cannot run on two cores, and a text-only alias kernel
-# (`ikigai-core-04`) would leave it nothing to test: those tests are `#[ignore]`d naming
-# ikigai-lisp, and the dependency is out of the graph so `cargo tree -i ikigai-core` shows one core.
-# Restore this line, on ikigai-lisp's core-0.5 release, with the tests.
-# ikigai-lisp = "0.6.0"
+# **0.7.0 since ledger #4650**: the core 0.5 line (the core 0.5 cascade).
+ikigai-lisp = "0.7.0"
 # `TurtleRenderer` gives the test kernels a JSON Meta face. ⚠ Without one the engine's
 # pipe routing cannot be observed (it fails open onto an input named `in`), and the
 # conformance walk needs it, so every test kernel is `Kernel::with_meta_renderer`.
@@ -136,13 +131,8 @@ ikigai-store = "0.7.1"
 # summaries-only grant, a fourth finding severity and a JSON ledgers listing; none changes `next` or
 # `items`. The caret is `<0.23.0`.
 # **0.25.0 since ledger #3914**: the ledger on core 0.4 and store 0.6 (the cascade, epic #3893).
-# ⚠ **SET ASIDE since ledger #4637 (the core 0.5 cascade), waiting for ikigai-ledger on core 0.5.**
-# ikigai-ledger 0.25.0 is on core 0.4 and has no core-0.5 release yet. Every test that used it passes core
-# types across the kernel (a plan step reads it through the same kernel and store), so it cannot run on two cores, and a text-only alias kernel
-# (`ikigai-core-04`) would leave it nothing to test: those tests are `#[ignore]`d naming
-# ikigai-ledger, and the dependency is out of the graph so `cargo tree -i ikigai-core` shows one core.
-# Restore this line, on ikigai-ledger's core-0.5 release, with the tests.
-# ikigai-ledger = "0.25.0"
+# **0.27.0 since ledger #4650**: the ledger on core 0.5 (the core 0.5 cascade).
+ikigai-ledger = "0.27.0"
 # The REAL plan doors (`urn:plan:eval`, `urn:plan:validate`, `urn:plan:requires`), which every
 # plan test runs against beside the double in `tests/common/plan.rs` (ledger #1222): the double
 # states the contract this crate relies on, the engine is what a host binds. `plan-reader` is
@@ -153,13 +143,8 @@ ikigai-store = "0.7.1"
 # It refuses a relative or empty config home; no test here reaches one (`plan_space` reads no
 # config). The caret is `<0.6.0`, so the 0.4 line is excluded.
 # **0.6.0 since ledger #3914**: the engine on core 0.4 and store 0.6 (the cascade, epic #3893).
-# ⚠ **SET ASIDE since ledger #4637 (the core 0.5 cascade), waiting for ikigai-engine on core 0.5.**
-# ikigai-engine 0.6.0 is on core 0.4 and has no core-0.5 release yet. Every test that used it passes core
-# types across the kernel (the plan doors are sub-requests from this crate's space), so it cannot run on two cores, and a text-only alias kernel
-# (`ikigai-core-04`) would leave it nothing to test: those tests are `#[ignore]`d naming
-# ikigai-engine, and the dependency is out of the graph so `cargo tree -i ikigai-core` shows one core.
-# Restore this line, on ikigai-engine's core-0.5 release, with the tests.
-# ikigai-engine = { version = "0.6.0", features = ["plan-reader"] }
+# **0.8.0 since ledger #4650**: the engine on core 0.5 (the core 0.5 cascade).
+ikigai-engine = { version = "0.8.0", features = ["plan-reader"] }
 # What `urn:plan:validate` composes: the plan doors validate by sub-request to
 # `urn:shacl:validate` with the published shapes, so a host binding the engine's doors binds
 # this beside them. 0.6.0 is the published core 0.3 line; **0.6.1 since ledger #3371** is the
@@ -168,13 +153,8 @@ ikigai-store = "0.7.1"
 # build by feature unification: the egress test's refusals hold in that build too, and its
 # live-client controls still run only under `http-client-probe`.
 # **0.7.0 since ledger #3914**: shacl on core 0.4 and store 0.6 (the cascade, epic #3893).
-# ⚠ **SET ASIDE since ledger #4637 (the core 0.5 cascade), waiting for ikigai-shacl on core 0.5.**
-# ikigai-shacl 0.7.0 is on core 0.4 and has no core-0.5 release yet. Every test that used it passes core
-# types across the kernel (`urn:plan:validate` reaches it by sub-request), so it cannot run on two cores, and a text-only alias kernel
-# (`ikigai-core-04`) would leave it nothing to test: those tests are `#[ignore]`d naming
-# ikigai-shacl, and the dependency is out of the graph so `cargo tree -i ikigai-core` shows one core.
-# Restore this line, on ikigai-shacl's core-0.5 release, with the tests.
-# ikigai-shacl = "0.7.0"
+# **0.8.0 since ledger #4650**: shacl on core 0.5 (the core 0.5 cascade).
+ikigai-shacl = "0.8.0"
 # Only for the egress test's CONTROL (`tests/sparql_service_egress.rs`): oxigraph's own
 # evaluator, with no ikigai layer, really does reach a local stub in the probe build, so "the
 # stub saw nothing" is not vacuous. No default features: the probe feature adds the client.
@@ -195,7 +175,5 @@ http-client-probe = ["ikigai-store/http-client", "oxigraph/http-client"]
 # a second to build one where an optimized one takes ~60 ms (ikigai-lisp measured it).
 # Optimize Steel alone in the dev/test profile so the suite measures this crate, not
 # Steel's debug build. A profile applies only to this workspace's own builds.
-# ⚠ Set aside with ikigai-lisp (ledger #4637, the core 0.5 cascade): with Steel out of the graph
-# cargo warns that the spec matches no package. Restore with the ikigai-lisp line.
-# [profile.dev.package.steel-core]
-# opt-level = 3
+[profile.dev.package.steel-core]
+opt-level = 3

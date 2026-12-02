@@ -584,7 +584,6 @@ fn a_publish_declaring_more_than_its_publisher_holds_is_refused_naming_both() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_lisp_script_carries_its_declared_budget_to_the_store() {
     let (host, store) = host(BASE);
     let program = format!(

@@ -98,7 +98,6 @@ fn there_is_no_every_script_grant_below_root() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_namespace_grant_is_for_its_own_act() {
     let host = host();
     publish(&host.kernel, "team-report", "(+ 1 2)", &[]);
