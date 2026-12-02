@@ -125,18 +125,6 @@ fn probes() -> EndpointSpace {
         .bind(Exact::new("urn:test:fallback"), fallback)
 }
 
-/// `urn:lisp:eval`, counted, as a host binds it: EMPTY while ikigai-lisp waits for core 0.5.
-///
-/// ⚠ The core 0.5 cascade (ledger #4637): ikigai-lisp 0.6.0 is on core 0.4 and has no core-0.5
-/// release yet. Its builtins ARE kernel requests issued under a run's capability, so it cannot
-/// be bound into a core-0.5 kernel, and a run of a Lisp script here reaches no evaluator. Every
-/// test that runs one is `#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core
-/// 0.5"]`. Restore: bind `Counted { inner: ikigai_lisp::eval(), calls }` at `urn:lisp:eval`.
-fn lisp_doors(calls: Arc<AtomicUsize>) -> EndpointSpace {
-    let _ = calls;
-    EndpointSpace::new()
-}
-
 /// A test host: its kernel, its backend, and the evaluator's counter.
 pub struct Host {
     pub kernel: Kernel,
@@ -159,10 +147,17 @@ impl Host {
 pub fn host_with(backend: Arc<dyn Backend>, ceiling: CeilingPolicy) -> Host {
     let evals = Arc::new(AtomicUsize::new(0));
     let config = SpaceConfig::new(Arc::clone(&backend), ceiling);
+    let lisp = EndpointSpace::new().bind(
+        Exact::new("urn:lisp:eval"),
+        Counted {
+            inner: ikigai_lisp::eval(),
+            calls: Arc::clone(&evals),
+        },
+    );
     let space = Arc::new(ikigai_script::space(config));
     let root = Fallback::new(vec![
         Arc::clone(&space) as Arc<dyn Space>,
-        Arc::new(lisp_doors(Arc::clone(&evals))) as Arc<dyn Space>,
+        Arc::new(lisp) as Arc<dyn Space>,
         Arc::new(probes()) as Arc<dyn Space>,
     ]);
     let kernel = Kernel::with_meta_renderer(Arc::new(root), Arc::new(ikigai_vocab::TurtleRenderer))
@@ -337,7 +332,7 @@ pub fn sparql_host_on(
         inner: ikigai_store::space(store),
         queries: Arc::clone(&queries),
     };
-    let lisp = lisp_doors(Arc::new(AtomicUsize::new(0)));
+    let lisp = EndpointSpace::new().bind(Exact::new("urn:lisp:eval"), ikigai_lisp::eval());
     let space = Arc::new(ikigai_script::space(config));
     let root = Fallback::new(vec![
         Arc::clone(&space) as Arc<dyn Space>,
@@ -490,16 +485,42 @@ pub enum Doors {
     Engine,
 }
 
+/// The engine's plan doors with the SHACL validator they compose, `urn:plan:eval` counted.
+struct EngineDoors {
+    inner: Fallback,
+    calls: Arc<AtomicUsize>,
+}
+
+impl EngineDoors {
+    fn new(calls: Arc<AtomicUsize>) -> Self {
+        EngineDoors {
+            inner: Fallback::new(vec![
+                Arc::new(ikigai_engine::plan_space::space()) as Arc<dyn Space>,
+                Arc::new(ikigai_shacl::space()) as Arc<dyn Space>,
+            ]),
+            calls,
+        }
+    }
+}
+
+impl Space for EngineDoors {
+    fn resolve(&self, request: &Request, scope: &ikigai_core::Scope) -> ikigai_core::Resolution {
+        let resolution = self.inner.resolve(request, scope);
+        if request.target.as_str() == ikigai_engine::plan_space::EVAL {
+            let calls = Arc::clone(&self.calls);
+            resolution.map_endpoint(|inner| Arc::new(CountedDyn { inner, calls }))
+        } else {
+            resolution
+        }
+    }
+    fn entries(&self) -> Option<Vec<ikigai_core::SpaceEntry>> {
+        self.inner.entries()
+    }
+}
+
 /// Run `case` against both kinds of plan doors, naming the doors in any failure.
-///
-/// ⚠ The core 0.5 cascade (ledger #4637): the ENGINE half is set aside until ikigai-engine and
-/// ikigai-shacl are on core 0.5. Their releases are on core 0.4, and the plan doors are reached
-/// by sub-request from this crate's space, so they cannot be bound into a core-0.5 kernel. Each
-/// case runs against the double alone until then. Restore: `[Doors::Double, Doors::Engine]`,
-/// with `EngineDoors` (`ikigai_engine::plan_space::space()` beside `ikigai_shacl::space()`).
 pub fn both(case: impl Fn(Doors)) {
-    // A slice, not an array literal, so the loop stays the shape the restore needs.
-    for &doors in [Doors::Double].as_slice() {
+    for doors in [Doors::Double, Doors::Engine] {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(doors)));
         if let Err(panic) = outcome {
             eprintln!("the case above failed against the {doors:?} plan doors");
@@ -542,17 +563,14 @@ pub fn plan_host_on_over(
     };
     let config = SpaceConfig::new(Arc::clone(&backend), ceiling).on_change(hook);
     let evals = Arc::new(AtomicUsize::new(0));
-    let lisp = lisp_doors(Arc::new(AtomicUsize::new(0)));
+    let lisp = EndpointSpace::new().bind(Exact::new("urn:lisp:eval"), ikigai_lisp::eval());
     let space = Arc::new(ikigai_script::space(config));
     let root = Fallback::new(
         [
             Arc::clone(&space) as Arc<dyn Space>,
             match doors {
                 Doors::Double => Arc::new(plan::doors(Arc::clone(&evals))) as Arc<dyn Space>,
-                // Set aside until ikigai-engine and ikigai-shacl are on core 0.5 (see `both`).
-                Doors::Engine => unimplemented!(
-                    "core 0.5 cascade: restore when ikigai-engine and ikigai-shacl are on core 0.5"
-                ),
+                Doors::Engine => Arc::new(EngineDoors::new(Arc::clone(&evals))) as Arc<dyn Space>,
             },
             Arc::new(lisp) as Arc<dyn Space>,
             Arc::new(probes()) as Arc<dyn Space>,

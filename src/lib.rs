@@ -103,10 +103,6 @@ pub use endpoints::{
 pub use model::{Head, Language, Outcome, Run, State, Version};
 
 /// The README's example, compiled (never run: it opens a directory) so it cannot rot.
-///
-/// ⚠ SET ASIDE (ledger #4637, the core 0.5 cascade) until ikigai-lisp is on core 0.5: the
-/// example mounts `ikigai_lisp::space()` beside the script space, and ikigai-lisp 0.6.0 is on
-/// core 0.4, so it is out of the dev-dependencies. Restore: `#[cfg(doctest)]`.
-#[cfg(any())]
+#[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;

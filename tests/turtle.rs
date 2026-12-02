@@ -106,7 +106,6 @@ fn run_as_brian(host: &Host, name: &str) -> String {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn the_catalog_and_a_run_answer_a_turtle_face() {
     let host = stamped_host();
     publish(&host.kernel, "a", "(+ 1 2)", &[]);
@@ -118,7 +117,6 @@ fn the_catalog_and_a_run_answer_a_turtle_face() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_run_records_turtle_and_json_faces_are_term_equal() {
     let host = stamped_host();
     publish(&host.kernel, "ok", "(+ 1 2)", &[]);
@@ -202,7 +200,6 @@ fn a_run_records_turtle_and_json_faces_are_term_equal() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn the_catalogs_turtle_and_json_faces_are_term_equal() {
     let host = stamped_host();
     publish(&host.kernel, "a", "(+ 1 2)", &[]);
@@ -288,7 +285,6 @@ fn the_catalogs_turtle_and_json_faces_are_term_equal() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn an_awkward_principal_or_result_cannot_break_the_graph() {
     // A principal that is not an IRI names no agent (the JSON face still carries it), and a
     // result with quotes and line breaks never reaches the graph at all. A door can no longer

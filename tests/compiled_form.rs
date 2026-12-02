@@ -35,7 +35,6 @@ fn set(xs: &[&str]) -> BTreeSet<String> {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_runner_without_the_read_grant_is_refused_the_compiled_form_and_still_runs_the_script() {
     let host = host();
     let publisher = cap(&[
@@ -102,7 +101,6 @@ fn a_runner_without_the_read_grant_is_refused_the_compiled_form_and_still_runs_t
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn the_public_run_grant_alone_does_not_read_a_public_scripts_compiled_form() {
     let host = host();
     let publisher = cap(&["urn:cap:script:write:open", "urn:cap:lisp", PAYROLL]);
@@ -203,7 +201,6 @@ fn the_compiled_form_keeps_only_the_exclusions_about_its_script() {
 }
 
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-lisp is on core 0.5"]
 fn a_run_record_keeps_only_the_exclusions_about_its_script() {
     let host = host();
     let publisher = cap(&[

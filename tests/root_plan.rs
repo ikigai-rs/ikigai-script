@@ -98,9 +98,7 @@ fn host(doors: Doors, ceiling: Ceiling) -> PlanHost {
         same_for_all(ceiling),
         vec![
             Arc::new(ikigai_store::space(store)) as Arc<dyn Space>,
-            // ⚠ Set aside (ledger #4637, the core 0.5 cascade) until ikigai-ledger is on core
-            // 0.5: its 0.25.0 is on core 0.4 and cannot be bound into this kernel. Restore:
-            // `Arc::new(ikigai_ledger::space()) as Arc<dyn Space>,`
+            Arc::new(ikigai_ledger::space()) as Arc<dyn Space>,
         ],
     );
     ok(
@@ -172,7 +170,6 @@ const READS: [(&str, &str); 2] = [("nextwork", "next"), ("allitems", "items")];
 /// ★ Root/exact, exact/root and exact/exact read `next` and `items` under gonk's ceiling: the
 /// run holds the ledger's exact tokens, because one of the two parties named them.
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-ledger is on core 0.5"]
 fn an_exact_publisher_or_runner_reads_next_and_items_under_gonks_ceiling() {
     both(|doors| {
         for (publisher, runner) in [
@@ -204,7 +201,6 @@ fn an_exact_publisher_or_runner_reads_next_and_items_under_gonks_ceiling() {
 /// is the assertion to flip: `urn:plan:requires` would derive the members, and the root run
 /// would keep exactly them.
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-ledger is on core 0.5"]
 fn root_published_and_root_run_is_refused_legibly_under_a_family_only_ceiling() {
     both(|doors| {
         let host = host(doors, gonk());
@@ -233,7 +229,6 @@ fn root_published_and_root_run_is_refused_legibly_under_a_family_only_ceiling() 
 /// store family was dropped (the ceiling's narrower family does not `allows` the wider one),
 /// and the kernel's floor refused `next` naming a scope `next` was never short of.
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-ledger is on core 0.5"]
 fn a_root_run_keeps_the_meet_of_each_declared_family_and_the_ceiling() {
     let declared: BTreeSet<String> = ["urn:cap:ledger:read:*", "urn:cap:store:read:graph:*"]
         .iter()
@@ -261,7 +256,6 @@ fn a_root_run_keeps_the_meet_of_each_declared_family_and_the_ceiling() {
 /// members beside the families. The ceiling policy is asked on every run, so a host can list
 /// the ledgers it holds. Root/root then runs holding exactly those members.
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-ledger is on core 0.5"]
 fn a_ceiling_naming_the_members_runs_root_published_root_run() {
     both(|doors| {
         let mut lines: Vec<String> = GONK_CEILING.iter().map(|s| s.to_string()).collect();
@@ -281,7 +275,6 @@ fn a_ceiling_naming_the_members_runs_root_published_root_run() {
 /// unattenuated: the step declares exactly the store family `next` declares, and as root it
 /// would read the graph.
 #[test]
-#[ignore = "core 0.5 cascade: restore when ikigai-ledger is on core 0.5"]
 fn a_step_outside_the_ceiling_is_refused_in_every_combination() {
     both(|doors| {
         let secret = format!("urn:cap:store:read:graph:{SECRET_GRAPH}");
