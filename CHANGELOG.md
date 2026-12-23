@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (next patch)
+## 0.7.1
 
 ### Fixed: a SPARQL script runs the query its author wrote (ledger #5237)
 
