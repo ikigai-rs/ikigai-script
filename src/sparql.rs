@@ -706,18 +706,7 @@ pub fn bind(source: &str, door: &SparqlDoor, values: &BTreeMap<String, Value>) -
                 // The store's scoped door refuses dataset clauses: `graph=` IS the dataset,
                 // and it is `shape.graphs`, which the clauses contributed to.
                 *dataset_of(query) = None;
-                let intended = query.clone();
-                crate::faithful::repair_query(query);
-                let text = query.to_string();
-                // ★ The printed text is bounded before the net parses it, on this stack sized
-                // for the SOURCE: the printer can nest deeper than the source did
-                // (`FILTER(1||1||…)` prints as nested parentheses). The store applies the
-                // same bound to what it is sent, so nothing that runs today is lost.
-                limits::check_sparql(&text, "content")?;
-                if !crate::faithful::same_query(&intended, &text) {
-                    return Err(unfaithful());
-                }
-                text
+                printed(query)?.ok_or_else(unfaithful)?
             }
             Parsed::Update(update) => {
                 crate::faithful::pin_with(update);
@@ -738,6 +727,67 @@ pub fn bind(source: &str, door: &SparqlDoor, values: &BTreeMap<String, Value>) -
             any_graph: shape.any_graph,
         })
     })
+}
+
+/// The SPARQL text of `query`, meaning exactly what `query` means, or a refusal.
+///
+/// For a caller that parses a query, changes the algebra (adds a `LIMIT`, say) and needs text
+/// again. `query.to_string()` is not safe for that: spargebra 0.4.9 drops the braces of some
+/// nested groups and the parentheses of some arithmetic, so the text can be another query
+/// (ledger #5237). This is the printer [`bind`] uses. It rewrites the algebra so the braces
+/// and parentheses are written, then parses the text again and compares. The dataset clauses
+/// and the base IRI are kept.
+///
+/// **Call it inside [`limits::on_sparql_stack`]**, sized by the text the query was parsed
+/// from, as below: it recurses once per algebra node, and an algebra that deep overflows a
+/// small stack, which aborts the process.
+///
+/// ```
+/// use ikigai_script::{limits, sparql::print_query};
+/// use spargebra::{algebra::GraphPattern, Query, SparqlParser};
+///
+/// let text = "SELECT ?x WHERE { { VALUES ?s { 1 } FILTER(!BOUND(?x)) } VALUES ?x { 2 } }";
+/// limits::check_sparql(text, "content").unwrap();
+/// let printed = limits::on_sparql_stack(text, || {
+///     let mut query = SparqlParser::new().parse_query(text).unwrap();
+///     if let Query::Select { pattern, .. } = &mut query {
+///         let inner = Box::new(std::mem::take(pattern));
+///         *pattern = GraphPattern::Slice { inner, start: 0, length: Some(5) };
+///     }
+///     print_query(&query)
+/// })
+/// .unwrap();
+/// // The FILTER is still inside its own group.
+/// assert!(printed.contains("FILTER(!BOUND(?x)) } VALUES"), "{printed}");
+/// assert!(printed.ends_with("LIMIT 5"), "{printed}");
+/// ```
+///
+/// # Errors
+///
+/// [`Error::InvalidArgument`] naming `content`, when no text means exactly what `query` means
+/// (an algebra changed into something SPARQL cannot say), or when the text is past the bounds
+/// of [`limits::check_sparql`].
+pub fn print_query(query: &Query) -> Result<String> {
+    printed(&mut query.clone())?.ok_or_else(|| {
+        invalid(
+            "this query cannot be written as SPARQL text that means exactly the same, so \
+             nothing was run. Simplify it (for example, fewer nested groups, sub-selects and \
+             parentheses).",
+        )
+    })
+}
+
+/// The text of `query` once repaired, or `None` when it does not read back as `query`.
+fn printed(query: &mut Query) -> Result<Option<String>> {
+    let intended = query.clone();
+    crate::faithful::repair_query(query);
+    let text = query.to_string();
+    // ★ The printed text is bounded before the net parses it, on a stack sized for the
+    // SOURCE: the printer can nest deeper than the source did (`FILTER(1||1||…)` prints as
+    // nested parentheses). The store applies the same bound to what it is sent, so nothing
+    // that runs today is lost.
+    limits::check_sparql(&text, "content")?;
+    Ok(crate::faithful::same_query(&intended, &text).then_some(text))
 }
 
 /// The refusal when the text the store would be sent does not mean what the script says

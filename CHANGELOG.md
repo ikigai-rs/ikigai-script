@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.2
+
+- Added `sparql::print_query`: the SPARQL text of a parsed query that means exactly what the query
+  means, or a refusal (ledger #5238). It is the printer 0.7.1 gave `bind`, for a caller that changes
+  the algebra itself, such as one adding a `LIMIT`. Call it inside `limits::on_sparql_stack`. Its
+  parameter is `spargebra::Query` 0.4. Nothing else changes: no script runs differently, and
+  nothing stored changes.
+
 ## 0.7.1
 
 ### Fixed: a SPARQL script runs the query its author wrote (ledger #5237)
