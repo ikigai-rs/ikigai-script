@@ -78,13 +78,24 @@ fn as_written(store: &Store, query: &str, ordered: bool) -> Vec<String> {
 
 /// The rows a published script gives for the same text, through its run.
 fn as_run(host: &SparqlHost, name: &str, query: &str, ordered: bool) -> Vec<String> {
+    as_run_with(host, name, query, ordered, &[])
+}
+
+/// [`as_run`], with the run's parameter values.
+fn as_run_with(
+    host: &SparqlHost,
+    name: &str,
+    query: &str,
+    ordered: bool,
+    params: &[(&str, &str)],
+) -> Vec<String> {
     publish(&host.kernel, name, query, &[("language", "sparql")]);
     let json = call(
         &host.kernel,
         &Capability::root(),
         Verb::Source,
         &format!("urn:script:{name}:result"),
-        &[],
+        params,
     )
     .unwrap_or_else(|e| panic!("{name}: {e}"));
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -491,4 +502,58 @@ fn describe_runs_whatever_order_its_columns_are_in() {
             .unwrap_or_else(|e| panic!("{text}: run {run} refused: {e}"));
         }
     }
+}
+
+/// A script with `# @param p1 xsd:integer`, run with `p1=2`, answers what its text answers
+/// with `?p1` written as the value: `(2 AS ?p1)` where it is projected, `2` elsewhere.
+fn same_with_p1(name: &str, script: &str, written: &str, ordered: bool) {
+    let host = host();
+    let expected = as_written(&oracle(), written, ordered);
+    let source = format!("# @param p1 xsd:integer\n{script}");
+    let got = as_run_with(&host, name, &source, ordered, &[("p1", "2")]);
+    assert_eq!(
+        got, expected,
+        "{name}: the run answered differently than the text\n{script}"
+    );
+}
+
+#[test]
+fn a_projected_parameter_beside_an_exists_expression_runs() {
+    // `Subst` put the parameter's `(2 AS ?p1)` outside every other expression, the printer
+    // wrote them in projection order, and the net refused the run.
+    let exists = "(EXISTS { ?s <urn:keep> ?k } AS ?has)";
+    for (name, projection) in [
+        ("exists-param-first", format!("?p1 ?s {exists}")),
+        (
+            "exists-param-middle",
+            format!("?s ?p1 {exists} (?v * 2 AS ?d)"),
+        ),
+        ("exists-param-last", format!("?s {exists} ?p1")),
+        ("exists-param-only", format!("?p1 {exists}")),
+    ] {
+        let script = format!("SELECT {projection} FROM <urn:g> WHERE {{ ?s <urn:v> ?v }}");
+        let written = script.replace("?p1", "(2 AS ?p1)");
+        same_with_p1(name, &script, &written, false);
+    }
+}
+
+#[test]
+fn a_projected_parameter_beside_if_exists_runs() {
+    let script = r#"SELECT ?p1 ?s (IF(EXISTS { ?s <urn:keep> ?k }, "y", "n") AS ?has) FROM <urn:g> WHERE { ?s <urn:v> ?v }"#;
+    let written = script.replace("?p1 ?s", "(2 AS ?p1) ?s");
+    same_with_p1("if-exists-param", script, &written, false);
+}
+
+#[test]
+fn a_projected_parameter_beside_an_exists_that_projects_it_too_runs() {
+    let script = "SELECT ?p1 ?s (EXISTS { SELECT ?p1 WHERE { ?s <urn:keep> ?b } } AS ?y) FROM <urn:g> WHERE { ?s <urn:v> ?v }";
+    let written = script.replace("?p1", "(2 AS ?p1)");
+    same_with_p1("exists-projects-param", script, &written, false);
+}
+
+#[test]
+fn a_projected_parameter_beside_an_exists_expression_and_order_by_runs() {
+    let script = "SELECT ?p1 ?s (EXISTS { ?s <urn:keep> ?k } AS ?has) FROM <urn:g> WHERE { ?s <urn:v> ?v } ORDER BY DESC(?s)";
+    let written = script.replace("SELECT ?p1", "SELECT (2 AS ?p1)");
+    same_with_p1("exists-param-order", script, &written, true);
 }

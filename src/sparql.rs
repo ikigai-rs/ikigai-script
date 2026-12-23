@@ -79,7 +79,7 @@
 //! A `GRAPH ?g` whose graph the text does not fix runs over **the caller's readable union**
 //! (and never more): the graphs the run may read, computed per run.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use ikigai_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -1520,7 +1520,7 @@ impl Subst<'_> {
                 let exposed = self.pattern(inner)?;
                 // A projected parameter is bound IN the projection, `(term AS ?p)`, so the
                 // answer still has its column: the variable is gone from the pattern now.
-                for v in variables.iter() {
+                for (at, v) in variables.iter().enumerate() {
                     if exposed.contains(v.as_str()) {
                         continue;
                     }
@@ -1530,6 +1530,23 @@ impl Subst<'_> {
                         // would make the ORDER BY a sub-select's (ledger #5237).
                         let mut slot: &mut GraphPattern = inner;
                         while let GraphPattern::OrderBy { inner, .. } = slot {
+                            slot = inner;
+                        }
+                        // And inside each expression projected AFTER the parameter: the
+                        // printer writes them in projection order, and the parser nests the
+                        // later ones outside, so this is where the text reads it back. Those
+                        // expressions already hold the parameter's value, so none of them
+                        // sees anything different, and nothing moves across an `EXISTS`.
+                        let later: HashSet<&str> =
+                            variables[at + 1..].iter().map(Variable::as_str).collect();
+                        while matches!(
+                            slot,
+                            GraphPattern::Extend { variable, .. }
+                                if later.contains(variable.as_str())
+                        ) {
+                            let GraphPattern::Extend { inner, .. } = slot else {
+                                unreachable!("matched just above");
+                            };
                             slot = inner;
                         }
                         let taken = std::mem::replace(

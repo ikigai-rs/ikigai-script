@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use ikigai_script::sparql::{bind, SparqlDoor, Value};
-use oxigraph::model::{GraphNameRef, Literal, NamedNode};
+use oxigraph::model::Literal;
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
 
@@ -150,7 +150,7 @@ impl Gen {
         self.fresh = 0;
         let param = self.below(3) == 0;
         let where_ = self.group(3, param);
-        let text = match self.below(12) {
+        let text = match self.below(13) {
             0 => format!(
                 "WITH <urn:g> DELETE {{ ?s <urn:v> ?v }} WHERE {{ {where_} }}"
             ),
@@ -176,6 +176,19 @@ impl Gen {
             9 => format!(
                 "SELECT ?s (COUNT(*) AS ?n) WHERE {{ {where_} }} GROUP BY ?s"
             ),
+            10 => {
+                // An `EXISTS` expression after a projected parameter, which may project
+                // the parameter too.
+                let mut exists = self.group(1, param);
+                if self.below(2) == 0 {
+                    let projected = if param { "$Q" } else { "" };
+                    exists = format!("SELECT ?s {projected} WHERE {{ {exists} }}");
+                }
+                format!(
+                    "SELECT ?s {} (EXISTS {{ {exists} }} AS ?x) WHERE {{ {where_} }}",
+                    if param { "$Q" } else { "" }
+                )
+            }
             _ => format!(
                 "SELECT ?s ?v ?w {} WHERE {{ {where_} }}",
                 if param { "$Q" } else { "" }
@@ -240,7 +253,6 @@ fn generated_scripts_are_sent_as_their_authors_wrote_them() {
     };
     let mut ran = 0;
     let mut failures = Vec::new();
-    let _ = GraphNameRef::DefaultGraph;
     for case in 0..CASES {
         let (template, param) = generator.script();
         let script = template.replace("$P", "?p1").replace("$Q", "?p1");
@@ -263,7 +275,6 @@ fn generated_scripts_are_sent_as_their_authors_wrote_them() {
         if param {
             values.insert("p1".to_string(), Value::Literal(Literal::from(2_i64)));
         }
-        let _ = NamedNode::new_unchecked("urn:unused");
         let bound = match bind(&script, &door, &values) {
             Ok(bound) => bound,
             Err(e) => {
@@ -303,4 +314,25 @@ fn generated_scripts_are_sent_as_their_authors_wrote_them() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// `n` independent `BIND`s, their names descending: the worst order for a sort by
+/// neighboring swaps, which took seconds here (ledger #5237).
+#[test]
+fn a_long_chain_of_binds_in_descending_order_binds() {
+    let door = SparqlDoor::store().default_graphs(["urn:g"]);
+    let binds: String = (0..5000)
+        .rev()
+        .map(|i| format!("BIND(1 AS ?a{i:06}) "))
+        .collect();
+    let script = format!("SELECT * WHERE {{ ?s <urn:v> ?v {binds}}}");
+    let bound = bind(&script, &door, &BTreeMap::new()).expect("binds");
+    assert!(bound.text.contains("?a000000"), "{}", bound.text.len());
+
+    let projection: String = (0..5000)
+        .rev()
+        .map(|i| format!("(1 AS ?a{i:06}) "))
+        .collect();
+    let script = format!("SELECT ?s {projection}WHERE {{ ?s <urn:v> ?v }}");
+    bind(&script, &door, &BTreeMap::new()).expect("binds");
 }

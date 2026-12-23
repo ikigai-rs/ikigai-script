@@ -52,5 +52,5 @@ and the graphs they write.**
 
 A script whose text cannot be reproduced exactly is now refused before anything runs, with a
 message that names the script and asks its publisher to simplify the query and publish it
-again. A printed text deeper than the store's bound is refused the same way, where before it
-could abort the host.
+again. A printed text deeper than the store's bound, which the store already refused, is now
+refused before it is sent, and the refusal names the script.

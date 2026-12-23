@@ -36,6 +36,9 @@
 //! algebra did, so they run on the stack [`crate::limits::on_sparql_stack`] already sized for
 //! the text; [`repair`] adds at most two nodes for each node it visits.
 
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
 use spargebra::algebra::{AggregateExpression, Expression, GraphPattern, OrderExpression};
 use spargebra::term::Variable;
 use spargebra::{GraphUpdateOperation, Query, Update};
@@ -99,16 +102,17 @@ fn brace(p: &mut GraphPattern) {
 /// the order the parser builds them in; anything else is a sub-select's.
 ///
 /// The printer folds an `Extend` into the projection only when its variable is projected
-/// and no expression it has already folded (`folded`, the printed text of each) uses that
-/// variable; otherwise it writes a `BIND` in the `WHERE`, so here it is a pattern too.
-fn phase(p: &GraphPattern, projected: &[Variable], folded: &[String]) -> Option<u8> {
+/// and no expression it has already folded (`folded`, the names in their printed text)
+/// uses that variable; otherwise it writes a `BIND` in the `WHERE`, so here it is a pattern
+/// too.
+fn phase(p: &GraphPattern, projected: &[Variable], folded: &HashSet<String>) -> Option<u8> {
     match p {
         GraphPattern::Slice { .. } => Some(0),
         GraphPattern::Distinct { .. } | GraphPattern::Reduced { .. } => Some(1),
         GraphPattern::Project { .. } => Some(2),
         GraphPattern::OrderBy { .. } => Some(3),
         GraphPattern::Extend { variable, .. }
-            if projected.contains(variable) && !folded.iter().any(|text| names(text, variable)) =>
+            if projected.contains(variable) && !folded.contains(variable.as_str()) =>
         {
             Some(4)
         }
@@ -116,19 +120,27 @@ fn phase(p: &GraphPattern, projected: &[Variable], folded: &[String]) -> Option<
     }
 }
 
-/// Whether the printed expression `text` names `variable` (`?name` as a whole token).
+/// A character that can continue a variable's name (SPARQL's `VARNAME`, generously).
+fn name_char(c: char) -> bool {
+    c.is_alphanumeric()
+        || c == '_'
+        || c == '\u{b7}'
+        || ('\u{300}'..='\u{36f}').contains(&c)
+        || ('\u{203f}'..='\u{2040}').contains(&c)
+}
+
+/// Every name a printed expression `text` writes as `?name`, a whole token.
 ///
 /// Text rather than the algebra, because the printer decides on every variable an
 /// expression uses, those inside an `EXISTS` included, and its walk is private. A string
-/// literal that holds `?name` answers yes: then the repair braces more than it needs to and
-/// the net decides, which is never a wrong answer.
-fn names(text: &str, variable: &Variable) -> bool {
-    let token = format!("?{}", variable.as_str());
-    text.match_indices(&token).any(|(at, _)| {
-        !text[at + token.len()..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\u{b7}')
+/// literal or IRI that holds `?name` adds a name: then the repair braces more, or the
+/// normal form keeps more in order, than it needs to, which is never a wrong answer.
+/// One pass over the text.
+fn names(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices('?').filter_map(|(at, _)| {
+        let rest = &text[at + 1..];
+        let end = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
+        (end > 0).then(|| &rest[..end])
     })
 }
 
@@ -137,7 +149,7 @@ fn names(text: &str, variable: &Variable) -> bool {
 fn chain(p: &mut GraphPattern) {
     let mut last: Option<u8> = None;
     let mut projected: Vec<Variable> = Vec::new();
-    let mut folded: Vec<String> = Vec::new();
+    let mut folded: HashSet<String> = HashSet::new();
     let mut current = p;
     loop {
         let Some(now) = phase(current, &projected, &folded) else {
@@ -171,7 +183,7 @@ fn chain(p: &mut GraphPattern) {
                 inner, expression, ..
             } => {
                 expr(expression);
-                folded.push(expression.to_string());
+                folded.extend(names(&expression.to_string()).map(str::to_string));
                 inner
             }
             _ => unreachable!("phase() answered for this node"),
@@ -608,13 +620,19 @@ fn normalize(p: &mut GraphPattern) {
 
 /// A chain of `Extend`s (`BIND`s, or a select's `(expr AS ?x)`s), in a canonical order.
 ///
-/// The printer writes a select's expressions in its projection's order, and a projected
-/// parameter's `(value AS ?p)` is added where the parameter is projected, so the same
-/// expressions can come back in another order. Two neighboring Extends commute when neither
-/// names the other's variable and neither holds an `EXISTS` (whose pattern sees the
-/// variables in scope): each computes its value from the same row either way. Those are
-/// sorted by variable name; any other pair keeps its order.
+/// The printer writes a select's expressions in its projection's order, so the same
+/// expressions can come back in another order. Two Extends depend on each other when one's
+/// expression names the other's variable (an `EXISTS` pattern included: its names are in
+/// its printed text too), or both bind the same variable; such a pair keeps its order. Any
+/// other pair commutes: each computes its value from the same row either way.
+///
+/// The chain is then emitted innermost first in topological order, always taking the
+/// smallest ready variable name, so independent Extends come out in one order whatever
+/// order they came in. Each Extend's expression is printed once, and each dependency is an
+/// edge to the nearest binder before and after it, so this is O(n log n) in the chain plus
+/// the length of its printed text.
 fn extends(p: &mut GraphPattern) {
+    // Outer to inner, as the algebra nests them.
     let mut chain: Vec<(Variable, Expression)> = Vec::new();
     let mut rest = std::mem::take(p);
     while let GraphPattern::Extend {
@@ -628,28 +646,70 @@ fn extends(p: &mut GraphPattern) {
         rest = *inner;
     }
     normalize(&mut rest);
-    // `chain` runs outer to inner: after sorting, inner-most is the smallest name.
-    let texts: Vec<String> = chain.iter().map(|(_, e)| e.to_string()).collect();
-    let mut order: Vec<usize> = (0..chain.len()).collect();
-    let commute = |a: usize, b: usize| {
-        !names(&texts[a], &chain[b].0)
-            && !names(&texts[b], &chain[a].0)
-            && !has_exists(&chain[a].1)
-            && !has_exists(&chain[b].1)
+    // Evaluation order: index 0 is the innermost.
+    chain.reverse();
+    let n = chain.len();
+    let mut binders: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, (variable, _)) in chain.iter().enumerate() {
+        binders.entry(variable.as_str()).or_default().push(i);
+    }
+    let mut after: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut before = vec![0_usize; n];
+    let mut edge = |a: usize, b: usize, after: &mut Vec<Vec<usize>>| {
+        let (from, to) = if a < b { (a, b) } else { (b, a) };
+        after[from].push(to);
+        before[to] += 1;
     };
-    let mut swapped = true;
-    while swapped {
-        swapped = false;
-        for i in 1..order.len() {
-            let (outer, inner) = (order[i - 1], order[i]);
-            if chain[outer].0.as_str() < chain[inner].0.as_str() && commute(outer, inner) {
-                order.swap(i - 1, i);
-                swapped = true;
+    // Binding the same variable: in order (a chain of edges orders them all).
+    for list in binders.values() {
+        for pair in list.windows(2) {
+            edge(pair[0], pair[1], &mut after);
+        }
+    }
+    // Naming another's variable: an edge to its nearest binder on either side, which with
+    // the binders' own chain orders this one against every binder.
+    for (j, (_, expression)) in chain.iter().enumerate() {
+        let text = expression.to_string();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for name in names(&text) {
+            if !seen.insert(name) {
+                continue;
+            }
+            let Some(list) = binders.get(name) else {
+                continue;
+            };
+            let at = list.partition_point(|&i| i < j);
+            if at > 0 {
+                edge(list[at - 1], j, &mut after);
+            }
+            if let Some(&k) = list[at..].iter().find(|&&k| k != j) {
+                edge(j, k, &mut after);
             }
         }
     }
+    let mut ready: BinaryHeap<Reverse<(&str, usize)>> = BinaryHeap::new();
+    for (i, count) in before.iter().enumerate() {
+        if *count == 0 {
+            ready.push(Reverse((chain[i].0.as_str(), i)));
+        }
+    }
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    while let Some(Reverse((_, i))) = ready.pop() {
+        order.push(i);
+        for &k in &after[i] {
+            before[k] -= 1;
+            if before[k] == 0 {
+                ready.push(Reverse((chain[k].0.as_str(), k)));
+            }
+        }
+    }
+    debug_assert_eq!(
+        order.len(),
+        n,
+        "edges only point outward, so there is no cycle"
+    );
     let mut slots: Vec<Option<(Variable, Expression)>> = chain.into_iter().map(Some).collect();
-    for i in order.into_iter().rev() {
+    for i in order {
         let Some((variable, expression)) = slots[i].take() else {
             continue;
         };
@@ -660,10 +720,6 @@ fn extends(p: &mut GraphPattern) {
         };
     }
     *p = rest;
-}
-
-fn has_exists(e: &Expression) -> bool {
-    e.to_string().contains("EXISTS")
 }
 
 /// The printer writes a `Group` as its own `{ SELECT (agg AS ?a) … ?k … WHERE { … } GROUP BY
@@ -771,6 +827,59 @@ mod tests {
 
     fn update(text: &str) -> Update {
         spargebra::SparqlParser::new().parse_update(text).unwrap()
+    }
+
+    /// The normal form of the `WHERE` of `SELECT * WHERE { ?s ?p ?o <binds> }`.
+    fn normal(binds: &str) -> GraphPattern {
+        let Query::Select { mut pattern, .. } =
+            query(&format!("SELECT * WHERE {{ ?s ?p ?o {binds} }}"))
+        else {
+            unreachable!()
+        };
+        normalize(&mut pattern);
+        pattern
+    }
+
+    #[test]
+    fn independent_extends_normalize_to_one_order_whatever_order_they_came_in() {
+        let ways = [
+            "BIND(1 AS ?b) BIND(2 AS ?a) BIND(?a AS ?c) BIND(EXISTS { ?s ?p ?d } AS ?e)",
+            "BIND(2 AS ?a) BIND(1 AS ?b) BIND(EXISTS { ?s ?p ?d } AS ?e) BIND(?a AS ?c)",
+            "BIND(EXISTS { ?s ?p ?d } AS ?e) BIND(2 AS ?a) BIND(?a AS ?c) BIND(1 AS ?b)",
+        ];
+        let first = normal(ways[0]);
+        for way in &ways[1..] {
+            assert_eq!(normal(way), first, "{way}");
+        }
+    }
+
+    #[test]
+    fn dependent_extends_keep_their_order() {
+        for (one, other) in [
+            // One names the other's variable.
+            (
+                "BIND(1 AS ?x) BIND(?x AS ?b)",
+                "BIND(?x AS ?b) BIND(1 AS ?x)",
+            ),
+            // An EXISTS pattern names it.
+            (
+                "BIND(1 AS ?a) BIND(EXISTS { ?s ?p ?a } AS ?z)",
+                "BIND(EXISTS { ?s ?p ?a } AS ?z) BIND(1 AS ?a)",
+            ),
+            // Through a binder further away: ?c names ?a, which is bound outside ?m.
+            (
+                "BIND(1 AS ?m) BIND(?a AS ?c) BIND(2 AS ?a)",
+                "BIND(1 AS ?m) BIND(2 AS ?a) BIND(?a AS ?c)",
+            ),
+        ] {
+            assert_ne!(normal(one), normal(other), "{one} | {other}");
+        }
+    }
+
+    #[test]
+    fn names_reads_whole_tokens_in_one_pass() {
+        let found: Vec<&str> = names("?a + ?ab * ?a_b + STR(?é) + \"?q\"").collect();
+        assert_eq!(found, ["a", "ab", "a_b", "é", "q"]);
     }
 
     #[test]
