@@ -14,7 +14,7 @@ was logged.
 
 Now the algebra is rewritten so that every nested group keeps its braces. The printed text is
 then parsed again and compared with what the script says. If they differ, the run is refused
-with a message that says the script could not be sent faithfully and how to rewrite it.
+and nothing is sent.
 
 **Upgrading.** Nothing stored changes, and nothing has to be published again: the fix applies
 at the next run. A published script with a nested FILTER now gives its intended answer, **which
@@ -24,12 +24,33 @@ may differ from what its owner has been seeing.** For example,
 
 answers 1 row as written, and answered 0 rows before this release.
 
-**An update script with a nested FILTER may have deleted more than it should have.** With
-`<urn:a> <urn:keep> true` in graph `<urn:g>`, this update
+**An update script could delete more than it should have.** Three shapes did this, and reads
+with the same shapes gave wrong answers too:
 
-    DELETE { GRAPH <urn:g> { ?s <urn:v> ?v } }
-    WHERE { GRAPH <urn:g> { { ?s a <urn:T> FILTER NOT EXISTS { ?s <urn:keep> ?v } } ?s <urn:v> ?v } }
+1. **A nested FILTER.** With `<urn:a> <urn:keep> true` in graph `<urn:g>`, this update
 
-should leave the value of `urn:a`, but before this release it deleted the `urn:v` value of
-every `urn:T`. If you have published update scripts with a FILTER inside nested braces, check
-their run records and the graphs they write.
+       DELETE { GRAPH <urn:g> { ?s <urn:v> ?v } }
+       WHERE { GRAPH <urn:g> { { ?s a <urn:T> FILTER NOT EXISTS { ?s <urn:keep> ?v } } ?s <urn:v> ?v } }
+
+   should leave the value of `urn:a`, but it deleted the `urn:v` value of every `urn:T`.
+
+2. **Arithmetic in parentheses.** `10 - (?v - 1)` was sent as `10 - ?v - 1`, and
+   `(?v + ?w) / 2` as `?v + ?w / 2`. This update deleted values it should keep:
+
+       DELETE { GRAPH <urn:g> { ?s <urn:v> ?v } }
+       WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(10 - (?v - 1) < 10) } }
+
+3. **`WITH` together with a `GRAPH` block.** `WITH <g>` was sent as `USING <g>`, which
+   reads no named graph, so a `GRAPH <urn:g> { … }` inside the `WHERE` matched nothing. This
+   update deleted the protected value of `urn:a`:
+
+       WITH <urn:g> DELETE { ?s <urn:v> ?v }
+       WHERE { ?s <urn:v> ?v FILTER NOT EXISTS { GRAPH <urn:g> { ?s <urn:keep> ?k } } }
+
+**If you have published update scripts of any of these three kinds, check their run records
+and the graphs they write.**
+
+A script whose text cannot be reproduced exactly is now refused before anything runs, with a
+message that names the script and asks its publisher to simplify the query and publish it
+again. A printed text deeper than the store's bound is refused the same way, where before it
+could abort the host.

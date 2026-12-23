@@ -709,15 +709,22 @@ pub fn bind(source: &str, door: &SparqlDoor, values: &BTreeMap<String, Value>) -
                 let intended = query.clone();
                 crate::faithful::repair_query(query);
                 let text = query.to_string();
+                // ★ The printed text is bounded before the net parses it, on this stack sized
+                // for the SOURCE: the printer can nest deeper than the source did
+                // (`FILTER(1||1||…)` prints as nested parentheses). The store applies the
+                // same bound to what it is sent, so nothing that runs today is lost.
+                limits::check_sparql(&text, "content")?;
                 if !crate::faithful::same_query(&intended, &text) {
                     return Err(unfaithful());
                 }
                 text
             }
             Parsed::Update(update) => {
+                crate::faithful::pin_with(update);
                 let intended = update.clone();
                 crate::faithful::repair_update(update);
                 let text = update.to_string();
+                limits::check_sparql(&text, "content")?;
                 if !crate::faithful::same_update(&intended, &text) {
                     return Err(unfaithful());
                 }
@@ -734,16 +741,17 @@ pub fn bind(source: &str, door: &SparqlDoor, values: &BTreeMap<String, Value>) -
 }
 
 /// The refusal when the text the store would be sent does not mean what the script says
-/// (ledger #5237): one sentence of what happened, one of what to do.
+/// (ledger #5237). `bind` does not know the script's name; the run names it (see
+/// `plan_sparql` in `src/endpoints.rs`).
 fn unfaithful() -> Error {
     // Not the text itself: a parameter's value is in it.
-    invalid(
-        "this script could not be sent to the store faithfully: the query text it would send \
-         reads differently from what the script says. Rewrite the script with fewer nested \
-         groups, for example move a FILTER inside braces to the end of the group it belongs \
-         to, or give a sub-select its own braces, then publish it again.",
-    )
+    invalid(UNFAITHFUL)
 }
+
+/// The words of [`unfaithful`]'s refusal: what happened, that nothing ran, and what to do.
+const UNFAITHFUL: &str = "this script's query could not be reproduced exactly in the text \
+     the store would be sent, so nothing was run. Its publisher should simplify the query (for \
+     example, fewer nested groups, sub-selects and parentheses) and publish it again.";
 
 enum Parsed {
     Query(Box<Query>),
@@ -1517,13 +1525,20 @@ impl Subst<'_> {
                         continue;
                     }
                     if let Some(constant) = self.constant(v) {
+                        // Inside an ORDER BY, where a select's own `(expr AS ?x)`s are: its
+                        // expressions already hold the value, and outside it the printer
+                        // would make the ORDER BY a sub-select's (ledger #5237).
+                        let mut slot: &mut GraphPattern = inner;
+                        while let GraphPattern::OrderBy { inner, .. } = slot {
+                            slot = inner;
+                        }
                         let taken = std::mem::replace(
-                            &mut **inner,
+                            slot,
                             GraphPattern::Bgp {
                                 patterns: Vec::new(),
                             },
                         );
-                        **inner = GraphPattern::Extend {
+                        *slot = GraphPattern::Extend {
                             inner: Box::new(taken),
                             variable: v.clone(),
                             expression: constant,
@@ -1613,6 +1628,21 @@ impl Subst<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_unfaithful_refusal_says_what_happened_and_what_to_do() {
+        let message = super::unfaithful().to_string();
+        assert!(
+            message.contains("could not be reproduced exactly"),
+            "{message}"
+        );
+        assert!(message.contains("nothing was run"), "{message}");
+        assert!(
+            message.contains("publisher should simplify the query"),
+            "{message}"
+        );
+        assert!(message.contains("publish it again"), "{message}");
+    }
+
     use super::*;
 
     fn door() -> SparqlDoor {

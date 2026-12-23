@@ -14,6 +14,9 @@
 //! | `LeftJoin`, `Minus`, `Extend`: `{left} …` | a `Filter` on the left | a FILTER over the OPTIONAL, MINUS or BIND too |
 //! | `LeftJoin`: `OPTIONAL {{ {right} }}` | a `Filter` that is the whole right | the OPTIONAL's join condition, which sees the left's variables |
 //! | a sub-select: one `SELECT` for a chain of modifiers | a sub-select's DISTINCT, REDUCED, ORDER BY, LIMIT, OFFSET or projection directly under another select's | modifiers of the outer select |
+//! | a select's `(expr AS ?x)`, folded only when no folded expression uses `?x` | an `Extend` it writes as a `BIND` over a filtered child | a FILTER over the BIND too |
+//! | `Add`, `Subtract`, `Multiply`, `Divide`: `{a} op {b}`; `+{e}`, `-{e}`, `!{e}` | an operand that binds more loosely (or equally, on the right) | `(?v + ?w) / 2` as `?v + ?w / 2`, `10 - (?v - 1)` as `10 - ?v - 1` |
+//! | an update's `WITH <g>` (`using.named: None`): `USING <g>` | any `GRAPH` block in the `WHERE` | no named graph at all |
 //!
 //! The other arms brace what they hold (`UNION`, `GRAPH`, `MINUS {…}`, `EXISTS {…}`,
 //! `SERVICE`, a group's `WHERE {…}`), and a `BIND` or `OPTIONAL` on the left of a join
@@ -34,6 +37,7 @@
 //! the text; [`repair`] adds at most two nodes for each node it visits.
 
 use spargebra::algebra::{AggregateExpression, Expression, GraphPattern, OrderExpression};
+use spargebra::term::Variable;
 use spargebra::{GraphUpdateOperation, Query, Update};
 
 // ---------------------------------------------------------------------------------------
@@ -47,6 +51,28 @@ pub(crate) fn repair_query(query: &mut Query) {
         | Query::Ask { pattern, .. }
         | Query::Construct { pattern, .. }
         | Query::Describe { pattern, .. } => chain(pattern),
+    }
+}
+
+/// `WITH <g>` parses as a dataset whose default graph is `<g>` and whose named graphs are
+/// left open (`named: None`, every named graph). The printer writes it as `USING <g>`, which
+/// reads back as NO named graph, so a `GRAPH <g> { … }` inside the WHERE (a `FILTER NOT
+/// EXISTS` that protects a row, say) matched nothing and the update deleted too much. Call
+/// this before the intended algebra is taken, so the repair and the net both see it.
+///
+/// Pinning the named graphs to the default graph is exact here: an update script names one
+/// graph, which the store's scoped door makes its whole dataset.
+pub(crate) fn pin_with(update: &mut Update) {
+    for operation in &mut update.operations {
+        if let GraphUpdateOperation::DeleteInsert {
+            using: Some(dataset),
+            ..
+        } = operation
+        {
+            if dataset.named.is_none() {
+                dataset.named = Some(dataset.default.clone());
+            }
+        }
     }
 }
 
@@ -71,25 +97,50 @@ fn brace(p: &mut GraphPattern) {
 /// Where in a select the printer folds a modifier: `LIMIT/OFFSET`, then `DISTINCT` or
 /// `REDUCED`, then the projection, then `ORDER BY`, then the projected expressions. That is
 /// the order the parser builds them in; anything else is a sub-select's.
-fn phase(p: &GraphPattern, projected: &[spargebra::term::Variable]) -> Option<u8> {
+///
+/// The printer folds an `Extend` into the projection only when its variable is projected
+/// and no expression it has already folded (`folded`, the printed text of each) uses that
+/// variable; otherwise it writes a `BIND` in the `WHERE`, so here it is a pattern too.
+fn phase(p: &GraphPattern, projected: &[Variable], folded: &[String]) -> Option<u8> {
     match p {
         GraphPattern::Slice { .. } => Some(0),
         GraphPattern::Distinct { .. } | GraphPattern::Reduced { .. } => Some(1),
         GraphPattern::Project { .. } => Some(2),
         GraphPattern::OrderBy { .. } => Some(3),
-        GraphPattern::Extend { variable, .. } if projected.contains(variable) => Some(4),
+        GraphPattern::Extend { variable, .. }
+            if projected.contains(variable) && !folded.iter().any(|text| names(text, variable)) =>
+        {
+            Some(4)
+        }
         _ => None,
     }
+}
+
+/// Whether the printed expression `text` names `variable` (`?name` as a whole token).
+///
+/// Text rather than the algebra, because the printer decides on every variable an
+/// expression uses, those inside an `EXISTS` included, and its walk is private. A string
+/// literal that holds `?name` answers yes: then the repair braces more than it needs to and
+/// the net decides, which is never a wrong answer.
+fn names(text: &str, variable: &Variable) -> bool {
+    let token = format!("?{}", variable.as_str());
+    text.match_indices(&token).any(|(at, _)| {
+        !text[at + token.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\u{b7}')
+    })
 }
 
 /// A pattern the printer writes as one `SELECT`: the root of a query or an update's
 /// `WHERE`, and every modifier it reaches elsewhere (which it writes as `{ SELECT … }`).
 fn chain(p: &mut GraphPattern) {
     let mut last: Option<u8> = None;
-    let mut projected: Vec<spargebra::term::Variable> = Vec::new();
+    let mut projected: Vec<Variable> = Vec::new();
+    let mut folded: Vec<String> = Vec::new();
     let mut current = p;
     loop {
-        let Some(now) = phase(current, &projected) else {
+        let Some(now) = phase(current, &projected, &folded) else {
             pattern(current);
             return;
         };
@@ -120,6 +171,7 @@ fn chain(p: &mut GraphPattern) {
                 inner, expression, ..
             } => {
                 expr(expression);
+                folded.push(expression.to_string());
                 inner
             }
             _ => unreachable!("phase() answered for this node"),
@@ -228,6 +280,35 @@ fn pattern(p: &mut GraphPattern) {
     }
 }
 
+/// How tightly the printer's text of `e` binds, for the arithmetic it writes bare:
+/// `+ -` 1, `* /` 2, a unary `+ - !` 3, anything printed whole (a term, a call, a
+/// parenthesized comparison or connective, `NOT EXISTS`) 4.
+fn binding(e: &Expression) -> u8 {
+    match e {
+        Expression::Add(..) | Expression::Subtract(..) => 1,
+        Expression::Multiply(..) | Expression::Divide(..) => 2,
+        Expression::Not(inner) if matches!(**inner, Expression::Exists(_)) => 4,
+        Expression::UnaryPlus(_) | Expression::UnaryMinus(_) | Expression::Not(_) => 3,
+        _ => 4,
+    }
+}
+
+/// `COALESCE(e)`: `e` in parentheses, meaning what `e` means (an error stays an error, an
+/// unbound stays unbound).
+fn paren(e: &mut Expression) {
+    let taken = std::mem::replace(e, Expression::Coalesce(Vec::new()));
+    *e = Expression::Coalesce(vec![taken]);
+}
+
+/// Parenthesize `operand` if it binds more loosely than `at` (or as loosely, on the
+/// right, where the grammar is left-associative).
+fn operand(operand: &mut Expression, at: u8, right: bool) {
+    let level = binding(operand);
+    if level < at || (right && level == at) {
+        paren(operand);
+    }
+}
+
 fn expr(e: &mut Expression) {
     match e {
         Expression::Exists(p) => pattern(p),
@@ -238,19 +319,35 @@ fn expr(e: &mut Expression) {
         | Expression::Greater(a, b)
         | Expression::GreaterOrEqual(a, b)
         | Expression::Less(a, b)
-        | Expression::LessOrEqual(a, b)
-        | Expression::Add(a, b)
-        | Expression::Subtract(a, b)
-        | Expression::Multiply(a, b)
-        | Expression::Divide(a, b) => {
+        | Expression::LessOrEqual(a, b) => {
             expr(a);
             expr(b);
+        }
+        // The printer writes these bare (`{a} + {b}`), so `(?v + ?w) / 2` would be sent as
+        // `?v + ?w / 2` and `10 - (?v - 1)` as `10 - ?v - 1`.
+        Expression::Add(a, b) | Expression::Subtract(a, b) => {
+            expr(a);
+            expr(b);
+            operand(a, 1, false);
+            operand(b, 1, true);
+        }
+        Expression::Multiply(a, b) | Expression::Divide(a, b) => {
+            expr(a);
+            expr(b);
+            operand(a, 2, false);
+            operand(b, 2, true);
         }
         Expression::In(a, list) => {
             expr(a);
             list.iter_mut().for_each(expr);
         }
-        Expression::UnaryPlus(a) | Expression::UnaryMinus(a) | Expression::Not(a) => expr(a),
+        Expression::Not(a) if matches!(**a, Expression::Exists(_)) => expr(a),
+        // `-{e}`, `!{e}`: the grammar's operand is a primary expression, so anything that
+        // is not printed whole (another unary operator included) needs parentheses.
+        Expression::UnaryPlus(a) | Expression::UnaryMinus(a) | Expression::Not(a) => {
+            expr(a);
+            operand(a, 4, false);
+        }
         Expression::If(a, b, c) => {
             expr(a);
             expr(b);
@@ -259,6 +356,9 @@ fn expr(e: &mut Expression) {
         Expression::Coalesce(list) | Expression::FunctionCall(_, list) => {
             list.iter_mut().for_each(expr)
         }
+        // Terms, `BOUND`, and a kind a feature can add (`sparql-12`'s triple terms and
+        // functions): nothing below them is printed bare, and the net refuses whatever does
+        // not print faithfully.
         #[allow(unreachable_patterns)]
         _ => {}
     }
@@ -275,6 +375,11 @@ pub(crate) fn same_query(intended: &Query, printed: &str) -> bool {
     };
     let mut a = intended.clone();
     let mut b = reparsed;
+    for query in [&mut a, &mut b] {
+        if let Query::Describe { pattern, .. } = query {
+            describe_columns(pattern);
+        }
+    }
     normalize_query(&mut a);
     normalize_query(&mut b);
     if let (
@@ -289,6 +394,27 @@ pub(crate) fn same_query(intended: &Query, printed: &str) -> bool {
         star(x, y);
     }
     a == b
+}
+
+/// A DESCRIBE's columns are a set: it describes every resource bound in any of them, in no
+/// order. The printer writes `DESCRIBE * WHERE { SELECT … }`, which reads back with the
+/// columns in scope order, and an IRI it names is a column with a variable the parser makes
+/// up. Sort the projections at its root, so only the set is compared.
+fn describe_columns(p: &mut GraphPattern) {
+    let mut current = p;
+    loop {
+        current = match current {
+            GraphPattern::Project { inner, variables } => {
+                variables.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+                inner
+            }
+            GraphPattern::Slice { inner, .. }
+            | GraphPattern::Distinct { inner }
+            | GraphPattern::Reduced { inner }
+            | GraphPattern::OrderBy { inner, .. } => inner,
+            _ => return,
+        };
+    }
 }
 
 /// The printer writes the `WHERE` of an ASK, CONSTRUCT, DESCRIBE or update as
@@ -416,13 +542,26 @@ fn normalize(p: &mut GraphPattern) {
         GraphPattern::Filter { expr: e, inner } => {
             normalize_expr(e);
             normalize(inner);
+            // `{ { x FILTER(a) } FILTER(b) }` prints as `x FILTER(a) FILTER(b)`, which
+            // parses as one FILTER(a && b). A row passes both filters exactly when it passes
+            // their conjunction (`&&` is true only when both sides are, errors included), so
+            // a Filter directly over a Filter is one, its conjuncts in order, inner first, as
+            // the parser folds a group's FILTERs.
+            if let GraphPattern::Filter {
+                expr: below,
+                inner: rest,
+            } = &mut **inner
+            {
+                let below = std::mem::replace(below, Expression::Coalesce(Vec::new()));
+                let rest = std::mem::take(&mut **rest);
+                let outer = std::mem::replace(e, Expression::Coalesce(Vec::new()));
+                *p = GraphPattern::Filter {
+                    expr: Expression::And(Box::new(below), Box::new(outer)),
+                    inner: Box::new(rest),
+                };
+            }
         }
-        GraphPattern::Extend {
-            inner, expression, ..
-        } => {
-            normalize_expr(expression);
-            normalize(inner);
-        }
+        GraphPattern::Extend { .. } => extends(p),
         GraphPattern::OrderBy { inner, expression } => {
             for e in expression {
                 match e {
@@ -449,6 +588,15 @@ fn normalize(p: &mut GraphPattern) {
             }
             fold_group(p);
         }
+        GraphPattern::Slice {
+            inner,
+            start: 0,
+            length: None,
+        } => {
+            // `OFFSET 0` alone keeps every row in order: the printer does not write it.
+            normalize(inner);
+            *p = std::mem::take(&mut **inner);
+        }
         GraphPattern::Graph { inner, .. }
         | GraphPattern::Service { inner, .. }
         | GraphPattern::Distinct { inner }
@@ -456,6 +604,66 @@ fn normalize(p: &mut GraphPattern) {
         | GraphPattern::Slice { inner, .. } => normalize(inner),
         _ => {}
     }
+}
+
+/// A chain of `Extend`s (`BIND`s, or a select's `(expr AS ?x)`s), in a canonical order.
+///
+/// The printer writes a select's expressions in its projection's order, and a projected
+/// parameter's `(value AS ?p)` is added where the parameter is projected, so the same
+/// expressions can come back in another order. Two neighboring Extends commute when neither
+/// names the other's variable and neither holds an `EXISTS` (whose pattern sees the
+/// variables in scope): each computes its value from the same row either way. Those are
+/// sorted by variable name; any other pair keeps its order.
+fn extends(p: &mut GraphPattern) {
+    let mut chain: Vec<(Variable, Expression)> = Vec::new();
+    let mut rest = std::mem::take(p);
+    while let GraphPattern::Extend {
+        inner,
+        variable,
+        mut expression,
+    } = rest
+    {
+        normalize_expr(&mut expression);
+        chain.push((variable, expression));
+        rest = *inner;
+    }
+    normalize(&mut rest);
+    // `chain` runs outer to inner: after sorting, inner-most is the smallest name.
+    let texts: Vec<String> = chain.iter().map(|(_, e)| e.to_string()).collect();
+    let mut order: Vec<usize> = (0..chain.len()).collect();
+    let commute = |a: usize, b: usize| {
+        !names(&texts[a], &chain[b].0)
+            && !names(&texts[b], &chain[a].0)
+            && !has_exists(&chain[a].1)
+            && !has_exists(&chain[b].1)
+    };
+    let mut swapped = true;
+    while swapped {
+        swapped = false;
+        for i in 1..order.len() {
+            let (outer, inner) = (order[i - 1], order[i]);
+            if chain[outer].0.as_str() < chain[inner].0.as_str() && commute(outer, inner) {
+                order.swap(i - 1, i);
+                swapped = true;
+            }
+        }
+    }
+    let mut slots: Vec<Option<(Variable, Expression)>> = chain.into_iter().map(Some).collect();
+    for i in order.into_iter().rev() {
+        let Some((variable, expression)) = slots[i].take() else {
+            continue;
+        };
+        rest = GraphPattern::Extend {
+            inner: Box::new(rest),
+            variable,
+            expression,
+        };
+    }
+    *p = rest;
+}
+
+fn has_exists(e: &Expression) -> bool {
+    e.to_string().contains("EXISTS")
 }
 
 /// The printer writes a `Group` as its own `{ SELECT (agg AS ?a) … ?k … WHERE { … } GROUP BY
@@ -537,10 +745,91 @@ fn normalize_expr(e: &mut Expression) {
             normalize_expr(b);
             normalize_expr(c);
         }
+        Expression::Coalesce(list) if list.len() == 1 => {
+            // `COALESCE(e)` is `e`: the repair's parentheses (see `paren`).
+            let mut only = list.pop().unwrap_or(Expression::Coalesce(Vec::new()));
+            normalize_expr(&mut only);
+            *e = only;
+        }
         Expression::Coalesce(list) | Expression::FunctionCall(_, list) => {
             list.iter_mut().for_each(normalize_expr)
         }
+        // Terms, `BOUND`, and a kind a feature can add: nothing in them for `normalize` to
+        // erase, so they are compared as they are.
         #[allow(unreachable_patterns)]
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query(text: &str) -> Query {
+        spargebra::SparqlParser::new().parse_query(text).unwrap()
+    }
+
+    fn update(text: &str) -> Update {
+        spargebra::SparqlParser::new().parse_update(text).unwrap()
+    }
+
+    #[test]
+    fn the_net_tells_a_different_filter_limit_or_graph() {
+        let intended =
+            query("SELECT ?s WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(?v > 1) } } LIMIT 2");
+        assert!(same_query(&intended, &intended.to_string()));
+        for printed in [
+            "SELECT ?s WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(?v > 2) } } LIMIT 2",
+            "SELECT ?s WHERE { GRAPH <urn:g> { ?s <urn:v> ?v } } LIMIT 2",
+            "SELECT ?s WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(?v > 1) } } LIMIT 3",
+            "SELECT ?s WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(?v > 1) } }",
+            "SELECT ?s WHERE { GRAPH <urn:h> { ?s <urn:v> ?v FILTER(?v > 1) } } LIMIT 2",
+            "SELECT ?s WHERE { { GRAPH <urn:g> { ?s <urn:v> ?v } } FILTER(?v > 1) } LIMIT 2",
+            "not SPARQL",
+        ] {
+            assert!(!same_query(&intended, printed), "{printed}");
+        }
+
+        let intended = update(
+            "DELETE { GRAPH <urn:g> { ?s <urn:v> ?v } } WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(?v > 1) } }",
+        );
+        assert!(same_update(&intended, &intended.to_string()));
+        for printed in [
+            "DELETE { GRAPH <urn:g> { ?s <urn:v> ?v } } WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(?v > 2) } }",
+            "DELETE { GRAPH <urn:g> { ?s <urn:v> ?v } } WHERE { GRAPH <urn:g> { ?s <urn:v> ?v } }",
+            "DELETE { GRAPH <urn:g> { ?s <urn:v> ?v } } WHERE { GRAPH <urn:h> { ?s <urn:v> ?v FILTER(?v > 1) } }",
+            "DELETE { GRAPH <urn:h> { ?s <urn:v> ?v } } WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(?v > 1) } }",
+        ] {
+            assert!(!same_update(&intended, printed), "{printed}");
+        }
+    }
+
+    #[test]
+    fn the_net_ignores_only_what_cannot_change_an_answer() {
+        let intended =
+            query("SELECT ?s WHERE { { ?s <urn:v> ?v FILTER(?v > 0) } FILTER(?v < 3) } OFFSET 0");
+        assert!(same_query(
+            &intended,
+            "SELECT ?s WHERE { ?s <urn:v> ?v FILTER(?v > 0) FILTER(?v < 3) }"
+        ));
+        let intended = query("SELECT ?s WHERE { ?s <urn:v> ?v FILTER((?v + 1) / 2 > 1) }");
+        assert!(same_query(
+            &intended,
+            "SELECT ?s WHERE { ?s <urn:v> ?v FILTER(COALESCE(?v + 1) / 2 > 1) }"
+        ));
+        assert!(!same_query(
+            &intended,
+            "SELECT ?s WHERE { ?s <urn:v> ?v FILTER(?v + 1 / 2 > 1) }"
+        ));
+    }
+
+    #[test]
+    fn the_repair_parenthesizes_arithmetic() {
+        let mut q = query("SELECT ?n WHERE { ?s <urn:v> ?v BIND(10 - (?v - 1) AS ?n) }");
+        let intended = q.clone();
+        repair_query(&mut q);
+        let text = q.to_string();
+        assert!(text.contains("integer> - COALESCE(?v - "), "{text}");
+        assert!(same_query(&intended, &text));
     }
 }

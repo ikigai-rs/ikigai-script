@@ -263,6 +263,11 @@ fn patterns_inside_exists_graph_and_union_keep_their_scope_at_any_depth() {
         "union",
         "SELECT ?s FROM <urn:g> WHERE { { ?s <urn:w> ?w } UNION { { { ?s <urn:v> ?v FILTER(!BOUND(?k)) } ?s <urn:keep> ?k } } }",
     );
+}
+
+/// Its own function so it can be run against unchanged `main` (ledger #5237, row 3d).
+#[test]
+fn a_filtered_group_deep_inside_union_exists_and_graph_keeps_its_scope() {
     same(
         "deep",
         "SELECT ?s FROM <urn:g> FROM NAMED <urn:g> WHERE { { ?s <urn:w> ?w } UNION { ?s a <urn:T> FILTER NOT EXISTS { GRAPH <urn:g> { { ?s <urn:v> ?x FILTER(!BOUND(?k)) } ?s <urn:keep> ?k } } } }",
@@ -304,4 +309,186 @@ fn ordinary_queries_still_run_with_the_same_answer() {
         "distinct",
         "SELECT DISTINCT ?t FROM <urn:g> WHERE { ?s a ?t } ",
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// The first review of PR 52 (ledger #5237): each script is published and run.
+// ---------------------------------------------------------------------------------------
+
+/// Run `update` as a published script, and as written by oxigraph; compare the graph after.
+fn update_same(name: &str, update: &str) {
+    let host = host();
+    publish(&host.kernel, name, update, &[("language", "sparql")]);
+    ok(
+        &host.kernel,
+        Verb::Sink,
+        &format!("urn:script:{name}:runs"),
+        &[],
+    );
+    let store = oracle();
+    SparqlEvaluator::new()
+        .parse_update(update)
+        .unwrap()
+        .on_store(&store)
+        .execute()
+        .unwrap();
+    let all = "SELECT ?s ?p ?o WHERE { GRAPH <urn:g> { ?s ?p ?o } }";
+    let expected = as_written(&store, all, false);
+    assert_eq!(
+        as_run(&host, &format!("{name}-probe"), all, false),
+        expected,
+        "{name}: the update changed the graph differently than its text\n{update}"
+    );
+}
+
+/// The refusal a run of `source` gets.
+fn refusal(name: &str, source: &str) -> String {
+    let host = host();
+    publish(&host.kernel, name, source, &[("language", "sparql")]);
+    match call(
+        &host.kernel,
+        &Capability::root(),
+        Verb::Source,
+        &format!("urn:script:{name}:result"),
+        &[],
+    ) {
+        Ok(out) => panic!("{name}: ran, answered {out}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn a_printed_text_deeper_than_the_bound_is_refused_not_parsed() {
+    // `FILTER(1||1||…)` prints as 2,000 nested parentheses: parsed on the source's stack it
+    // aborted the host. Run in a child process, so an abort fails this test, not the suite.
+    if std::env::var_os("FAITHFUL_DEEP_CHILD").is_some() {
+        let terms = "||1".repeat(2000);
+        let source = format!("SELECT ?s FROM <urn:g> WHERE {{ ?s <urn:v> ?v FILTER(1{terms}) }}");
+        let message = refusal("deep-or", &source);
+        assert!(message.contains("MAX_SPARQL_NESTING"), "{message}");
+        // A run passes no `content`: the refusal names the script.
+        assert!(message.contains("urn:script:deep-or:"), "{message}");
+        return;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_printed_text_deeper_than_the_bound_is_refused_not_parsed",
+            "--test-threads=1",
+        ])
+        .env("FAITHFUL_DEEP_CHILD", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "the child exited with {status}");
+}
+
+#[test]
+fn with_reads_its_graph_as_named_too() {
+    // On 0.7.0 this deleted `urn:a`'s protected value: `WITH` was sent as `USING`, which
+    // names no graph for the `GRAPH <urn:g>` inside the FILTER NOT EXISTS.
+    update_same(
+        "with-protected",
+        "WITH <urn:g> DELETE { ?s <urn:v> ?v } WHERE { ?s <urn:v> ?v FILTER NOT EXISTS { GRAPH <urn:g> { ?s <urn:keep> ?k } } }",
+    );
+    update_same(
+        "with-plain",
+        "WITH <urn:g> DELETE { ?s <urn:v> ?v } WHERE { ?s <urn:v> ?v }",
+    );
+}
+
+#[test]
+fn arithmetic_keeps_its_parentheses() {
+    // On 0.7.0 `10 - (?v - 1)` was sent as `10 - ?v - 1`, and this deleted `urn:c`.
+    update_same(
+        "arith-update",
+        "DELETE { GRAPH <urn:g> { ?s <urn:v> ?v } } WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(10 - (?v - 1) < 10) } }",
+    );
+    same(
+        "arith-read",
+        "SELECT ?s ?m ?n ?u FROM <urn:g> WHERE { ?s <urn:v> ?v OPTIONAL { ?s <urn:w> ?w } BIND((?v + 1) / 2 AS ?m) BIND(10 - (?v - 1) AS ?n) BIND(-(?v - 4) * (2 + 1) AS ?u) }",
+    );
+}
+
+#[test]
+fn a_projected_parameter_runs_beside_order_by_and_select_expressions() {
+    let host = host();
+    publish(
+        &host.kernel,
+        "projected",
+        "# @param p1 xsd:integer\nSELECT ?s ?p1 WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(?v > ?p1) } } ORDER BY ?s",
+        &[("language", "sparql")],
+    );
+    let out = ok(
+        &host.kernel,
+        Verb::Source,
+        "urn:script:projected:result",
+        &[("p1", "1")],
+    );
+    assert!(
+        out.contains("urn:b") && out.contains("urn:c") && !out.contains("urn:a"),
+        "{out}"
+    );
+    publish(
+        &host.kernel,
+        "projected-expr",
+        "# @param p1 xsd:integer\nSELECT ?s (?v * 2 AS ?d) ?p1 WHERE { GRAPH <urn:g> { ?s <urn:v> ?v FILTER(?v > ?p1) } } ORDER BY ?s",
+        &[("language", "sparql")],
+    );
+    let out = ok(
+        &host.kernel,
+        Verb::Source,
+        "urn:script:projected-expr:result",
+        &[("p1", "2")],
+    );
+    assert!(out.contains("urn:c") && !out.contains("urn:b"), "{out}");
+}
+
+#[test]
+fn an_alias_used_by_the_next_runs() {
+    same(
+        "chained-alias",
+        "SELECT ?s (?v*2 AS ?d) (?d+1 AS ?e) FROM <urn:g> WHERE { ?s <urn:v> ?v FILTER(?v > 0) }",
+    );
+}
+
+#[test]
+fn a_filter_around_a_filtered_group_runs() {
+    same(
+        "filter-filter",
+        "SELECT ?s FROM <urn:g> WHERE { { ?s <urn:v> ?v FILTER(?v > 0) } FILTER(?v < 3) }",
+    );
+}
+
+#[test]
+fn offset_zero_runs() {
+    same(
+        "offset-zero",
+        "SELECT ?s FROM <urn:g> WHERE { ?s <urn:v> ?v } OFFSET 0",
+    );
+}
+
+#[test]
+fn describe_runs_whatever_order_its_columns_are_in() {
+    let host = host();
+    for (i, text) in [
+        "DESCRIBE <urn:a> <urn:b> FROM <urn:g>",
+        "DESCRIBE ?t ?s FROM <urn:g> WHERE { ?s a ?t }",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // The parser names an IRI's column at random: one run in two was refused.
+        for run in 0..100 {
+            let name = format!("describe-{i}-{run}");
+            publish(&host.kernel, &name, text, &[("language", "sparql")]);
+            call(
+                &host.kernel,
+                &Capability::root(),
+                Verb::Source,
+                &format!("urn:script:{name}:result"),
+                &[],
+            )
+            .unwrap_or_else(|e| panic!("{text}: run {run} refused: {e}"));
+        }
+    }
 }
