@@ -1464,7 +1464,16 @@ async fn plan_sparql(
     }
     let values = parameter_values(inv, name, &analysis.parameters, through)?;
     let face = sparql_face(inv, analysis.form)?;
-    let bound = sparql::bind(&prepared.program, door, &values)?;
+    // A run passes no `content`: a refusal of the script's text names the script instead.
+    let bound = sparql::bind(&prepared.program, door, &values).map_err(|e| match e {
+        Error::InvalidArgument { name: arg, detail } if arg == "content" => {
+            Error::InvalidArgument {
+                name: "name".to_string(),
+                detail: format!("urn:script:{name}: {detail}"),
+            }
+        }
+        other => other,
+    })?;
 
     let runner = inv.capability;
     // The root publisher's marker: expanded below into exact grants, never attenuated as

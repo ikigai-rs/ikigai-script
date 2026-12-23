@@ -79,7 +79,7 @@
 //! A `GRAPH ?g` whose graph the text does not fix runs over **the caller's readable union**
 //! (and never more): the graphs the run may read, computed per run.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use ikigai_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -706,9 +706,30 @@ pub fn bind(source: &str, door: &SparqlDoor, values: &BTreeMap<String, Value>) -
                 // The store's scoped door refuses dataset clauses: `graph=` IS the dataset,
                 // and it is `shape.graphs`, which the clauses contributed to.
                 *dataset_of(query) = None;
-                query.to_string()
+                let intended = query.clone();
+                crate::faithful::repair_query(query);
+                let text = query.to_string();
+                // ★ The printed text is bounded before the net parses it, on this stack sized
+                // for the SOURCE: the printer can nest deeper than the source did
+                // (`FILTER(1||1||…)` prints as nested parentheses). The store applies the
+                // same bound to what it is sent, so nothing that runs today is lost.
+                limits::check_sparql(&text, "content")?;
+                if !crate::faithful::same_query(&intended, &text) {
+                    return Err(unfaithful());
+                }
+                text
             }
-            Parsed::Update(update) => update.to_string(),
+            Parsed::Update(update) => {
+                crate::faithful::pin_with(update);
+                let intended = update.clone();
+                crate::faithful::repair_update(update);
+                let text = update.to_string();
+                limits::check_sparql(&text, "content")?;
+                if !crate::faithful::same_update(&intended, &text) {
+                    return Err(unfaithful());
+                }
+                text
+            }
         };
         Ok(Bound {
             form: parsed.form(),
@@ -718,6 +739,19 @@ pub fn bind(source: &str, door: &SparqlDoor, values: &BTreeMap<String, Value>) -
         })
     })
 }
+
+/// The refusal when the text the store would be sent does not mean what the script says
+/// (ledger #5237). `bind` does not know the script's name; the run names it (see
+/// `plan_sparql` in `src/endpoints.rs`).
+fn unfaithful() -> Error {
+    // Not the text itself: a parameter's value is in it.
+    invalid(UNFAITHFUL)
+}
+
+/// The words of [`unfaithful`]'s refusal: what happened, that nothing ran, and what to do.
+const UNFAITHFUL: &str = "this script's query could not be reproduced exactly in the text \
+     the store would be sent, so nothing was run. Its publisher should simplify the query (for \
+     example, fewer nested groups, sub-selects and parentheses) and publish it again.";
 
 enum Parsed {
     Query(Box<Query>),
@@ -1486,18 +1520,42 @@ impl Subst<'_> {
                 let exposed = self.pattern(inner)?;
                 // A projected parameter is bound IN the projection, `(term AS ?p)`, so the
                 // answer still has its column: the variable is gone from the pattern now.
-                for v in variables.iter() {
+                for (at, v) in variables.iter().enumerate() {
                     if exposed.contains(v.as_str()) {
                         continue;
                     }
                     if let Some(constant) = self.constant(v) {
+                        // Inside an ORDER BY, where a select's own `(expr AS ?x)`s are: its
+                        // expressions already hold the value, and outside it the printer
+                        // would make the ORDER BY a sub-select's (ledger #5237).
+                        let mut slot: &mut GraphPattern = inner;
+                        while let GraphPattern::OrderBy { inner, .. } = slot {
+                            slot = inner;
+                        }
+                        // And inside each expression projected AFTER the parameter: the
+                        // printer writes them in projection order, and the parser nests the
+                        // later ones outside, so this is where the text reads it back. Those
+                        // expressions already hold the parameter's value, so none of them
+                        // sees anything different, and nothing moves across an `EXISTS`.
+                        let later: HashSet<&str> =
+                            variables[at + 1..].iter().map(Variable::as_str).collect();
+                        while matches!(
+                            slot,
+                            GraphPattern::Extend { variable, .. }
+                                if later.contains(variable.as_str())
+                        ) {
+                            let GraphPattern::Extend { inner, .. } = slot else {
+                                unreachable!("matched just above");
+                            };
+                            slot = inner;
+                        }
                         let taken = std::mem::replace(
-                            &mut **inner,
+                            slot,
                             GraphPattern::Bgp {
                                 patterns: Vec::new(),
                             },
                         );
-                        **inner = GraphPattern::Extend {
+                        *slot = GraphPattern::Extend {
                             inner: Box::new(taken),
                             variable: v.clone(),
                             expression: constant,
@@ -1587,6 +1645,21 @@ impl Subst<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_unfaithful_refusal_says_what_happened_and_what_to_do() {
+        let message = super::unfaithful().to_string();
+        assert!(
+            message.contains("could not be reproduced exactly"),
+            "{message}"
+        );
+        assert!(message.contains("nothing was run"), "{message}");
+        assert!(
+            message.contains("publisher should simplify the query"),
+            "{message}"
+        );
+        assert!(message.contains("publish it again"), "{message}");
+    }
+
     use super::*;
 
     fn door() -> SparqlDoor {
