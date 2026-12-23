@@ -265,7 +265,7 @@ fn patterns_inside_exists_graph_and_union_keep_their_scope_at_any_depth() {
     );
     same(
         "deep",
-        "SELECT ?s FROM <urn:g> WHERE { { ?s <urn:w> ?w } UNION { ?s a <urn:T> FILTER NOT EXISTS { GRAPH <urn:g> { { ?s <urn:v> ?x FILTER(!BOUND(?k)) } ?s <urn:keep> ?k } } } }",
+        "SELECT ?s FROM <urn:g> FROM NAMED <urn:g> WHERE { { ?s <urn:w> ?w } UNION { ?s a <urn:T> FILTER NOT EXISTS { GRAPH <urn:g> { { ?s <urn:v> ?x FILTER(!BOUND(?k)) } ?s <urn:keep> ?k } } } }",
     );
 }
 

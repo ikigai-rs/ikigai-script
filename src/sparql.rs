@@ -706,9 +706,23 @@ pub fn bind(source: &str, door: &SparqlDoor, values: &BTreeMap<String, Value>) -
                 // The store's scoped door refuses dataset clauses: `graph=` IS the dataset,
                 // and it is `shape.graphs`, which the clauses contributed to.
                 *dataset_of(query) = None;
-                query.to_string()
+                let intended = query.clone();
+                crate::faithful::repair_query(query);
+                let text = query.to_string();
+                if !crate::faithful::same_query(&intended, &text) {
+                    return Err(unfaithful());
+                }
+                text
             }
-            Parsed::Update(update) => update.to_string(),
+            Parsed::Update(update) => {
+                let intended = update.clone();
+                crate::faithful::repair_update(update);
+                let text = update.to_string();
+                if !crate::faithful::same_update(&intended, &text) {
+                    return Err(unfaithful());
+                }
+                text
+            }
         };
         Ok(Bound {
             form: parsed.form(),
@@ -717,6 +731,18 @@ pub fn bind(source: &str, door: &SparqlDoor, values: &BTreeMap<String, Value>) -
             any_graph: shape.any_graph,
         })
     })
+}
+
+/// The refusal when the text the store would be sent does not mean what the script says
+/// (ledger #5237): one sentence of what happened, one of what to do.
+fn unfaithful() -> Error {
+    // Not the text itself: a parameter's value is in it.
+    invalid(
+        "this script could not be sent to the store faithfully: the query text it would send \
+         reads differently from what the script says. Rewrite the script with fewer nested \
+         groups, for example move a FILTER inside braces to the end of the group it belongs \
+         to, or give a sub-select its own braces, then publish it again.",
+    )
 }
 
 enum Parsed {

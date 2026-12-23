@@ -88,6 +88,7 @@
 pub mod authority;
 pub mod backend;
 pub mod endpoints;
+mod faithful;
 pub mod graph;
 pub mod limits;
 pub mod model;
