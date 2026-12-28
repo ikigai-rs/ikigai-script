@@ -572,7 +572,8 @@ alone; a host without Lisp has no use for it and need not grant it.
 `ikigai-engine`'s plan space (with `ikigai-shacl` beside it) AND against `tests/common/plan.rs`,
 a double that states the contract this crate relies on (ledger #956 part A, #1222). ⚠ One
 difference a plan author meets: the engine derives and runs only the steps its result depends
-on, so a step nothing feeds into the result is neither run nor in the plan's authority.
+on, so a step nothing feeds into the result is neither run nor, unless another step makes the same
+request, in the plan's authority.
 
 ## Not in this version
 

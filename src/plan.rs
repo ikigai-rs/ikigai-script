@@ -556,6 +556,24 @@ pub async fn derive(
 /// run one of them, the refusal.
 pub(crate) type Called = Vec<(Step, Result<BTreeSet<String>>)>;
 
+/// A step as a door reports it: its verb, and what it resolves.
+type Asked = (Option<String>, Option<String>);
+
+/// What the scripts behind the `reached` steps need, or the first refusal among them. When the
+/// report names no step, or one the plan does not have, every step counts.
+fn behind(called: Called, reached: &BTreeSet<Asked>) -> Result<BTreeSet<String>> {
+    let asked = |step: &Step| (Some(step.verb.clone()), Some(step.resolves.clone()));
+    let in_plan: BTreeSet<Asked> = called.iter().map(|(step, _)| asked(step)).collect();
+    let every_step = reached.is_empty() || !reached.is_subset(&in_plan);
+    let mut needs = BTreeSet::new();
+    for (step, needed) in called {
+        if every_step || reached.contains(&asked(&step)) {
+            needs.extend(needed?);
+        }
+    }
+    Ok(needs)
+}
+
 /// [`derive`], with `called`: what the private scripts its steps run need, which their
 /// contracts do not say. Only a step the door reports counts, since the door leaves out a step
 /// the result never reaches: a run never issues it.
@@ -593,15 +611,7 @@ pub(crate) async fn derive_with(
             graph.iri(&step, &ik("resolves"), "content")?,
         ));
     }
-    let asked = |step: &Step| (Some(step.verb.clone()), Some(step.resolves.clone()));
-    let in_plan: BTreeSet<_> = called.iter().map(|(step, _)| asked(step)).collect();
-    let every_step = !reached.is_subset(&in_plan);
-    let mut behind = BTreeSet::new();
-    for (step, needs) in called {
-        if every_step || reached.contains(&asked(&step)) {
-            behind.extend(needs?);
-        }
-    }
+    let behind = behind(called, &reached)?;
     let outcome = graph.iri(process, &ik("outcome"), "content")?;
     if outcome.as_deref() != Some(&format!("{OUTCOME}complete")) {
         let mut unresolved = Vec::new();
@@ -796,6 +806,32 @@ mod tests {
 
     fn set(xs: &[&str]) -> BTreeSet<String> {
         xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Too many grants is a refusal the author sees; too few fails at every run.
+    #[test]
+    fn a_report_that_cannot_be_matched_counts_every_step() {
+        let step = |resolves: &str| Step {
+            iri: format!("{resolves}:step"),
+            verb: "Source".to_string(),
+            resolves: resolves.to_string(),
+        };
+        let called = || {
+            vec![
+                (step("urn:a"), Ok(set(&["A"]))),
+                (step("urn:b"), Ok(set(&["B"]))),
+            ]
+        };
+        let needs = |reached: &[&str]| {
+            let reached = reached
+                .iter()
+                .map(|r| (Some("Source".to_string()), Some(r.to_string())))
+                .collect();
+            behind(called(), &reached).unwrap()
+        };
+        assert_eq!(needs(&["urn:a"]), set(&["A"]));
+        assert_eq!(needs(&["urn:a", "urn:other"]), set(&["A", "B"]));
+        assert_eq!(needs(&[]), set(&["A", "B"]));
     }
 
     const TWO_STEPS: &str = r#"
