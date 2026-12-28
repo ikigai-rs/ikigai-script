@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ikigai_core::{
-    ActionSpec, ArgRef, ArgSpec, Description, Endpoint, EndpointSpace, Error, Exact, Invocation,
-    Iri, ReprType, Representation, Request, Resolution, Result, Scope, Space, SpaceEntry, Topology,
-    UriTemplate, Verb,
+    ActionSpec, ArgRef, ArgSpec, Denial, Description, Endpoint, EndpointSpace, Error, Exact,
+    Invocation, Iri, ReprType, Representation, Request, Resolution, Result, Scope, Space,
+    SpaceEntry, Topology, UriTemplate, Verb,
 };
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +27,7 @@ use crate::model::{
     self, Event, Head, Language, Outcome, Run, State, Version, MAX_RECORDED_RESULT, SCHEMA,
 };
 use crate::name::{self, CATALOG_IRI, EVAL_IRI};
-use crate::plan;
+use crate::plan::{self, Called};
 use crate::sparql::{self, Analysis, Form, Parameter, SparqlDoor, Value, CAP_READ_GRAPH};
 
 const PLAIN: &str = "text/plain";
@@ -693,6 +693,66 @@ impl Endpoint for ScriptEndpoint {
     }
 }
 
+/// What the scripts a plan's steps run need, step by step, beyond the run gate a private script's
+/// contract declares ([`tells`]).
+///
+/// A step runs a script by resolving it, and by reading its result into an argument. Each is
+/// read from the script itself, so only for a publisher who may read or run it: anyone else
+/// is refused, in the words used for a script that does not exist. Storing the plan without
+/// them would store a floor as its requirement, and every run would be refused at that step.
+fn called_requires(inv: &Invocation<'_>, shared: &SpaceConfig, source: &str) -> Result<Called> {
+    let mut reads = plan::argument_reads(source)?;
+    Ok(plan::analyze(source)?
+        .steps
+        .into_iter()
+        .map(|step| {
+            let read = reads.remove(&step.iri).unwrap_or_default();
+            let needs = std::iter::once((step.verb.as_str(), step.resolves.as_str()))
+                .chain(read.iter().map(|iri| ("Source", iri.as_str())))
+                .try_fold(BTreeSet::new(), |mut needs, (verb, iri)| {
+                    needs.extend(script_requires(inv, shared, verb, iri)?);
+                    Ok(needs)
+                });
+            (step, needs)
+        })
+        .collect())
+}
+
+/// What running the script behind `iri` needs, when `verb` on it is a run of one: see
+/// [`called_requires`]. Nothing for any other resource, or a script this host has not published.
+fn script_requires(
+    inv: &Invocation<'_>,
+    shared: &SpaceConfig,
+    verb: &str,
+    iri: &str,
+) -> Result<BTreeSet<String>> {
+    let called = iri
+        .strip_prefix("urn:script:")
+        .and_then(|rest| rest.rsplit_once(':'))
+        .filter(|(called, _)| name::validate(called).is_ok());
+    let called = match (verb, called) {
+        ("Source", Some((called, "result"))) | ("Sink", Some((called, "runs"))) => called,
+        _ => return Ok(BTreeSet::new()),
+    };
+    let head = gated_head(
+        inv,
+        shared,
+        called,
+        &[(Act::Read, CAP_READ_PUBLIC), (Act::Run, CAP_RUN_PUBLIC)],
+    )?;
+    // A draft is its author's: what it needs is not said to anyone who may only run the script.
+    let Some(head) = head.filter(|head| ever_published(head, &head.version)) else {
+        return Ok(BTreeSet::new());
+    };
+    let version = head_version(shared, &head)?;
+    // A Lisp script's door declares its language grant, and its other scopes only in the
+    // script: they were never part of a plan's derivation.
+    Ok(match version.language {
+        Language::Lisp => BTreeSet::new(),
+        Language::Sparql | Language::Plan => version.requires,
+    })
+}
+
 async fn publish(inv: &Invocation<'_>, shared: &SpaceConfig, name: &str) -> Result<Representation> {
     require(inv, Act::Write, name, "publishing a script")?;
     let source = inv.inline_str("content")?;
@@ -716,8 +776,8 @@ async fn publish(inv: &Invocation<'_>, shared: &SpaceConfig, name: &str) -> Resu
             // then its authority derived from its steps' contracts.
             plan::check_bound(source)?;
             plan::validate(inv, source).await?;
-            plan::analyze(source)?;
-            plan::derive(inv, source, optional(inv, "requires")?).await?
+            let called = called_requires(inv, shared, source)?;
+            plan::derive_with(inv, source, optional(inv, "requires")?, called).await?
         }
     };
     let budget = optional(inv, "budget")?
@@ -1218,6 +1278,29 @@ async fn prepare_run(
             )
             .into(),
         ));
+    }
+    // ★ A private script's contract does not name what its run needs (see `tells`), so the
+    // kernel's floor cannot check it. It is checked here, all of it before anything runs: a
+    // plan refused at its second step would already have done its first. The rule is the
+    // floor's own. A Lisp script's door never declared these, and its steps meet each target.
+    if prepared.language != Language::Lisp {
+        let missing: Vec<String> = prepared
+            .requires
+            .iter()
+            .filter(|scope| !inv.capability.satisfies(scope))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let named: Vec<String> = missing.iter().map(|s| format!("`{s}`")).collect();
+            // The scopes as the floor would have listed them, for a door that logs them.
+            return Err(Error::Denied(Denial::lacking(
+                format!(
+                    "capability does not grant {}, which a run of urn:script:{name} needs",
+                    named.join(", ")
+                ),
+                missing,
+            )));
+        }
     }
     let ceiling = (shared.ceiling)(name);
     let keep = authority::effective(
@@ -2222,26 +2305,30 @@ impl ScriptSpace {
     fn build_sparql(&self, name: &str, head: &Head, version: &Version) -> Option<PerScript> {
         let door = self.shared.sparql.as_ref()?;
         let analysis = sparql::analyze(&version.source, door).ok()?;
-        let about = about(&version.source);
-        let inputs: Vec<ArgSpec> = analysis
-            .parameters
-            .iter()
-            .map(|p| {
-                let mut arg = ArgSpec::new(p.name.clone())
-                    .summary(
-                        p.summary
-                            .clone()
-                            .unwrap_or_else(|| format!("The value of ?{} in the query.", p.name)),
-                    )
-                    .class(p.kind.iri().to_string());
-                if let Some(default) = &p.default {
-                    arg = arg.default_value(default.clone()).optional();
-                } else if !p.required {
-                    arg = arg.optional();
-                }
-                arg
-            })
-            .collect();
+        let open = tells(head);
+        let about = contract_about(head, version);
+        let inputs: Vec<ArgSpec> =
+            analysis
+                .parameters
+                .iter()
+                .map(|p| {
+                    let mut arg =
+                        ArgSpec::new(p.name.clone())
+                            .summary(p.summary.clone().filter(|_| open).unwrap_or_else(|| {
+                                format!("The value of ?{} in the query.", p.name)
+                            }))
+                            .class(p.kind.iri().to_string());
+                    if let Some(default) = &p.default {
+                        if open {
+                            arg = arg.default_value(default.clone());
+                        }
+                        arg = arg.optional();
+                    } else if !p.required {
+                        arg = arg.optional();
+                    }
+                    arg
+                })
+                .collect();
         let params = |spec: ActionSpec| contracted(spec, &inputs, name, head, version);
         let form = analysis.form;
         let faces = form.faces();
@@ -2319,7 +2406,8 @@ impl ScriptSpace {
     /// derived from its steps as what the floor checks.
     fn build_plan(&self, name: &str, head: &Head, version: &Version) -> Option<PerScript> {
         let analysis = plan::analyze(&version.source).ok()?;
-        let about = about(&version.source);
+        let open = tells(head);
+        let about = contract_about(head, version);
         let inputs: Vec<ArgSpec> = analysis
             .parameters
             .iter()
@@ -2328,11 +2416,15 @@ impl ScriptSpace {
                     .summary(
                         p.summary
                             .clone()
+                            .filter(|_| open)
                             .unwrap_or_else(|| format!("The plan's parameter `{}`.", p.name)),
                     )
                     .class(p.class.clone().unwrap_or_else(|| XSD_STRING.to_string()));
                 if let Some(default) = &p.default {
-                    arg = arg.default_value(default.clone()).optional();
+                    if open {
+                        arg = arg.default_value(default.clone());
+                    }
+                    arg = arg.optional();
                 } else if !p.required {
                     arg = arg.optional();
                 }
@@ -2433,7 +2525,35 @@ fn run_gate_note(head: &Head) -> String {
     )
 }
 
-/// `spec` with a script's own `inputs`, the run gate and every scope its version requires.
+/// Whether a script's contract may say what its text says: only for a script anyone may
+/// read, one marked public and published.
+///
+/// ★ Meta is answered from the description to anyone who can reach the door, by the kernel,
+/// before any endpoint could ask who is calling. A contract that repeats a private script's
+/// leading comment, its parameters' notes and defaults, and the graphs it reads would show
+/// them to callers its read grant refuses (ledger #1552). So a private script's contract
+/// carries its parameters' names and types, its faces and its run gate, and nothing else;
+/// [`prepare_run`] checks what the run needs, and the script itself shows the rest to
+/// whoever may read it.
+fn tells(head: &Head) -> bool {
+    head.public && head.state == State::Published
+}
+
+/// What a contract's summary opens with: a public script's own leading comment, or where a
+/// private one's is to be read.
+fn contract_about(head: &Head, version: &Version) -> String {
+    if tells(head) {
+        return about(&version.source);
+    }
+    format!(
+        "A private script: its description, its parameters' notes and defaults, and any other \
+         grants a run needs are at urn:script:{} for whoever may read it. ",
+        head.name
+    )
+}
+
+/// `spec` with a script's own `inputs`, the run gate and, for a public script, every scope
+/// its version requires (a private one's are checked when the run starts: [`tells`]).
 ///
 /// The run gate, as the kernel can check it before the endpoint is entered: the script's own
 /// grant, or the family of its top-level namespace when it is in one, so a namespace grant
@@ -2455,8 +2575,10 @@ fn contracted(
     } else {
         authority::run_floor(name)
     });
-    for scope in &version.requires {
-        spec = spec.requires(scope.clone());
+    if tells(head) {
+        for scope in &version.requires {
+            spec = spec.requires(scope.clone());
+        }
     }
     spec
 }

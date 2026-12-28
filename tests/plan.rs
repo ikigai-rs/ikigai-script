@@ -465,7 +465,12 @@ fn a_derived_family_becomes_the_runners_own_members() {
 fn a_plan_is_its_own_catalog_entry_with_its_parameters() {
     both(|doors| {
         let host = plan_host_of(doors);
-        plan(&host.kernel, "hello", HELLO);
+        publish(
+            &host.kernel,
+            "hello",
+            HELLO,
+            &[("language", "plan"), ("public", "true")],
+        );
         let meta = json(&ok(
             &host.kernel,
             Verb::Meta,

@@ -420,6 +420,30 @@ pub fn analyze(source: &str) -> Result<Analysis> {
     })
 }
 
+/// Every resource each step reads into an argument (`ik:argument [ ik:ref <iri> ]`), by step
+/// IRI. The evaluator issues a `Source` of each before the step's own request, so a plan needs
+/// what those reads need too. A reference to one of the plan's own names is here as well: it is
+/// `urn:plan:{id}:var:{name}`, which no door answers for.
+pub(crate) fn argument_reads(source: &str) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    check_bound(source)?;
+    let graph = Graph::parse(source, "content", "the plan")?;
+    let mut reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let argument = ik("argument");
+    for triple in &graph.triples {
+        if triple.predicate.as_str() != argument {
+            continue;
+        }
+        let Some(node) = object_key(&triple.object) else {
+            continue;
+        };
+        reads
+            .entry(key(&triple.subject))
+            .or_default()
+            .extend(graph.objects(&node, &ik("ref")).filter_map(object_key));
+    }
+    Ok(reads)
+}
+
 // ---------------------------------------------------------------------------------------
 // Publish: validate, then derive
 // ---------------------------------------------------------------------------------------
@@ -516,10 +540,53 @@ pub async fn validate(inv: &Invocation<'_>, plan: &str) -> Result<()> {
 /// requirement, and storing the rest would be storing a floor as the requirement. Refused
 /// on `requires` when the publisher states a `requires` that is not exactly the derived set,
 /// naming it: an author can neither under- nor over-declare.
+///
+/// ⚠ A step that runs a script which is not public derives that script's run gate alone: a
+/// private script's contract does not say what else its run needs. Publishing a plan through
+/// this crate adds the rest from the script itself.
 pub async fn derive(
     inv: &Invocation<'_>,
     plan: &str,
     declared: Option<&str>,
+) -> Result<BTreeSet<String>> {
+    derive_with(inv, plan, declared, Called::new()).await
+}
+
+/// Each step with what the private scripts it runs need: or, for a publisher who may not read or
+/// run one of them, the refusal.
+pub(crate) type Called = Vec<(Step, Result<BTreeSet<String>>)>;
+
+/// A step as a door reports it: its verb, and what it resolves.
+type Asked = (Option<String>, Option<String>);
+
+/// What the scripts behind the `reached` steps need, or the first refusal among them. When the
+/// report names no step, or one the plan does not have, every step counts.
+fn behind(called: Called, reached: &BTreeSet<Asked>) -> Result<BTreeSet<String>> {
+    let asked = |step: &Step| (Some(step.verb.clone()), Some(step.resolves.clone()));
+    let in_plan: BTreeSet<Asked> = called.iter().map(|(step, _)| asked(step)).collect();
+    let every_step = reached.is_empty() || !reached.is_subset(&in_plan);
+    let mut needs = BTreeSet::new();
+    for (step, needed) in called {
+        if every_step || reached.contains(&asked(&step)) {
+            needs.extend(needed?);
+        }
+    }
+    Ok(needs)
+}
+
+/// [`derive`], with `called`: what the private scripts its steps run need, which their
+/// contracts do not say. Only a step the door reports counts, since the door leaves out a step
+/// the result never reaches: a run never issues it.
+///
+/// ⚠ A door may name the steps its own way (the engine renumbers them), so a reported step is
+/// found in the plan by its verb and what it resolves, never by its IRI. If one is not found,
+/// every step counts: too many grants are refused where the author can see it, and too few would
+/// fail at every run.
+pub(crate) async fn derive_with(
+    inv: &Invocation<'_>,
+    plan: &str,
+    declared: Option<&str>,
+    called: Called,
 ) -> Result<BTreeSet<String>> {
     let answer = inv
         .issue(door_request(REQUIRES, plan))
@@ -535,6 +602,16 @@ pub async fn derive(
             processes.len()
         )));
     };
+    // Before anything is said about a step that did not resolve: a script this publisher may
+    // not read or run is refused in the same words whether it exists or not.
+    let mut reached = BTreeSet::new();
+    for step in graph.of_class(&ik("Step")) {
+        reached.insert((
+            graph.literal(&step, &ik("verb"), "content")?,
+            graph.iri(&step, &ik("resolves"), "content")?,
+        ));
+    }
+    let behind = behind(called, &reached)?;
     let outcome = graph.iri(process, &ik("outcome"), "content")?;
     if outcome.as_deref() != Some(&format!("{OUTCOME}complete")) {
         let mut unresolved = Vec::new();
@@ -574,6 +651,7 @@ pub async fn derive(
     let derived: BTreeSet<String> = graph
         .objects(process, &ik("requires"))
         .filter_map(object_key)
+        .chain(behind)
         .collect();
     if let Some(bad) = derived.iter().find(|s| is_deny_scope(s)) {
         return Err(Error::Endpoint(format!(
@@ -728,6 +806,32 @@ mod tests {
 
     fn set(xs: &[&str]) -> BTreeSet<String> {
         xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Too many grants is a refusal the author sees; too few fails at every run.
+    #[test]
+    fn a_report_that_cannot_be_matched_counts_every_step() {
+        let step = |resolves: &str| Step {
+            iri: format!("{resolves}:step"),
+            verb: "Source".to_string(),
+            resolves: resolves.to_string(),
+        };
+        let called = || {
+            vec![
+                (step("urn:a"), Ok(set(&["A"]))),
+                (step("urn:b"), Ok(set(&["B"]))),
+            ]
+        };
+        let needs = |reached: &[&str]| {
+            let reached = reached
+                .iter()
+                .map(|r| (Some("Source".to_string()), Some(r.to_string())))
+                .collect();
+            behind(called(), &reached).unwrap()
+        };
+        assert_eq!(needs(&["urn:a"]), set(&["A"]));
+        assert_eq!(needs(&["urn:a", "urn:other"]), set(&["A", "B"]));
+        assert_eq!(needs(&[]), set(&["A", "B"]));
     }
 
     const TWO_STEPS: &str = r#"
