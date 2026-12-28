@@ -19,11 +19,16 @@ That a name is published can still be learned by asking for it.
   parameters' names and types. Mark a script public, or let the assistant read it, to give it
   the description.
 - **A caller with the run grant but not a graph grant** is now offered the script, and is
-  refused when they run it, naming what is missing. The whole list is checked before the
-  first step, so a plan never does half its work.
-- **Publishing a plan that runs a private script** needs a grant to read or run that script. A
-  step must name the script itself: behind another name for it, the plan's runs are refused at
-  that step. Plans already published keep the grants they derived.
+  refused when they run it, naming what is missing. Everything the plan or query was published
+  as needing is checked before the first step.
+- **Publishing a plan that runs a script**, in a step or by reading its result into an
+  argument, needs a grant to read or run that script. It must be named itself: behind another
+  name for it, only its run grant is derived, and the plan's runs are refused at that step.
+  Plans already published keep the grants they derived.
+- **A private script's defaults are no longer filled in from its contract** but by the run, with
+  the same result.
+- **A public plan's contract still names every grant its run needs**, those of a private script
+  it runs included.
 - `plan::derive` alone derives only the run grant for such a step, as `urn:plan:requires` does.
 
 ## 0.7.3

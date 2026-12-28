@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ikigai_core::{
-    ActionSpec, ArgRef, ArgSpec, Description, Endpoint, EndpointSpace, Error, Exact, Invocation,
-    Iri, ReprType, Representation, Request, Resolution, Result, Scope, Space, SpaceEntry, Topology,
-    UriTemplate, Verb,
+    ActionSpec, ArgRef, ArgSpec, Denial, Description, Endpoint, EndpointSpace, Error, Exact,
+    Invocation, Iri, ReprType, Representation, Request, Resolution, Result, Scope, Space,
+    SpaceEntry, Topology, UriTemplate, Verb,
 };
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +27,7 @@ use crate::model::{
     self, Event, Head, Language, Outcome, Run, State, Version, MAX_RECORDED_RESULT, SCHEMA,
 };
 use crate::name::{self, CATALOG_IRI, EVAL_IRI};
-use crate::plan;
+use crate::plan::{self, Called};
 use crate::sparql::{self, Analysis, Form, Parameter, SparqlDoor, Value, CAP_READ_GRAPH};
 
 const PLAIN: &str = "text/plain";
@@ -693,46 +693,64 @@ impl Endpoint for ScriptEndpoint {
     }
 }
 
-/// What the private scripts a plan's steps run need, beyond the run gate their contracts
-/// declare ([`tells`]).
+/// What the scripts a plan's steps run need, by step, beyond the run gate a private script's
+/// contract declares ([`tells`]).
 ///
-/// Read from the script itself, so only for a publisher who may read or run it: to anyone
-/// else this is refused, in the words used for a script that does not exist. Storing the
-/// plan without them would store a floor as its requirement, and every run would be refused
-/// at that step.
-fn called_requires(
+/// A step runs a script by resolving it, and by reading its result into an argument. Each is
+/// read from the script itself, so only for a publisher who may read or run it: anyone else
+/// is refused, in the words used for a script that does not exist. Storing the plan without
+/// them would store a floor as its requirement, and every run would be refused at that step.
+fn called_requires(inv: &Invocation<'_>, shared: &SpaceConfig, source: &str) -> Result<Called> {
+    let mut reads = plan::argument_reads(source)?;
+    Ok(plan::analyze(source)?
+        .steps
+        .into_iter()
+        .map(|step| {
+            let read = reads.remove(&step.iri).unwrap_or_default();
+            let needs = std::iter::once((step.verb.as_str(), step.resolves.as_str()))
+                .chain(read.iter().map(|iri| ("Source", iri.as_str())))
+                .try_fold(BTreeSet::new(), |mut needs, (verb, iri)| {
+                    needs.extend(script_requires(inv, shared, verb, iri)?);
+                    Ok(needs)
+                });
+            (step.iri, needs)
+        })
+        .collect())
+}
+
+/// What running the script behind `iri` needs, when `verb` on it is a run of one: see
+/// [`called_requires`]. Nothing for any other resource, or a script this host has not published.
+fn script_requires(
     inv: &Invocation<'_>,
     shared: &SpaceConfig,
-    plan: &plan::Analysis,
+    verb: &str,
+    iri: &str,
 ) -> Result<BTreeSet<String>> {
-    let mut requires = BTreeSet::new();
-    for step in &plan.steps {
-        let called = step
-            .resolves
-            .strip_prefix("urn:script:")
-            .and_then(|rest| rest.rsplit_once(':'))
-            .filter(|(called, _)| name::validate(called).is_ok());
-        let called = match (step.verb.as_str(), called) {
-            ("Source", Some((called, "result"))) | ("Sink", Some((called, "runs"))) => called,
-            _ => continue,
-        };
-        let head = gated_head(
-            inv,
-            shared,
-            called,
-            &[(Act::Read, CAP_READ_PUBLIC), (Act::Run, CAP_RUN_PUBLIC)],
-        )?;
-        let Some(head) = head.filter(|head| ever_published(head, &head.version)) else {
-            continue;
-        };
-        let version = head_version(shared, &head)?;
-        // A Lisp script's door declares its language grant, and its other scopes only in
-        // the script: they were never part of a plan's derivation.
-        if version.language != Language::Lisp {
-            requires.extend(version.requires);
-        }
-    }
-    Ok(requires)
+    let called = iri
+        .strip_prefix("urn:script:")
+        .and_then(|rest| rest.rsplit_once(':'))
+        .filter(|(called, _)| name::validate(called).is_ok());
+    let called = match (verb, called) {
+        ("Source", Some((called, "result"))) | ("Sink", Some((called, "runs"))) => called,
+        _ => return Ok(BTreeSet::new()),
+    };
+    let head = gated_head(
+        inv,
+        shared,
+        called,
+        &[(Act::Read, CAP_READ_PUBLIC), (Act::Run, CAP_RUN_PUBLIC)],
+    )?;
+    // A draft is its author's: what it needs is not said to anyone who may only run the script.
+    let Some(head) = head.filter(|head| ever_published(head, &head.version)) else {
+        return Ok(BTreeSet::new());
+    };
+    let version = head_version(shared, &head)?;
+    // A Lisp script's door declares its language grant, and its other scopes only in the
+    // script: they were never part of a plan's derivation.
+    Ok(match version.language {
+        Language::Lisp => BTreeSet::new(),
+        Language::Sparql | Language::Plan => version.requires,
+    })
 }
 
 async fn publish(inv: &Invocation<'_>, shared: &SpaceConfig, name: &str) -> Result<Representation> {
@@ -758,7 +776,7 @@ async fn publish(inv: &Invocation<'_>, shared: &SpaceConfig, name: &str) -> Resu
             // then its authority derived from its steps' contracts.
             plan::check_bound(source)?;
             plan::validate(inv, source).await?;
-            let called = called_requires(inv, shared, &plan::analyze(source)?)?;
+            let called = called_requires(inv, shared, source)?;
             plan::derive_with(inv, source, optional(inv, "requires")?, called).await?
         }
     };
@@ -1270,16 +1288,18 @@ async fn prepare_run(
             .requires
             .iter()
             .filter(|scope| !inv.capability.satisfies(scope))
-            .map(|scope| format!("`{scope}`"))
+            .cloned()
             .collect();
         if !missing.is_empty() {
-            return Err(Error::Denied(
+            let named: Vec<String> = missing.iter().map(|s| format!("`{s}`")).collect();
+            // The scopes as the floor would have listed them, for a door that logs them.
+            return Err(Error::Denied(Denial::lacking(
                 format!(
                     "capability does not grant {}, which a run of urn:script:{name} needs",
-                    missing.join(", ")
-                )
-                .into(),
-            ));
+                    named.join(", ")
+                ),
+                missing,
+            )));
         }
     }
     let ceiling = (shared.ceiling)(name);

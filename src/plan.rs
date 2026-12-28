@@ -420,6 +420,30 @@ pub fn analyze(source: &str) -> Result<Analysis> {
     })
 }
 
+/// Every resource each step reads into an argument (`ik:argument [ ik:ref <iri> ]`), by step
+/// IRI. The evaluator issues a `Source` of each before the step's own request, so a plan needs
+/// what those reads need too. A reference to one of the plan's own names is here as well: it is
+/// `urn:plan:{id}:var:{name}`, which no door answers for.
+pub(crate) fn argument_reads(source: &str) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    check_bound(source)?;
+    let graph = Graph::parse(source, "content", "the plan")?;
+    let mut reads: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let argument = ik("argument");
+    for triple in &graph.triples {
+        if triple.predicate.as_str() != argument {
+            continue;
+        }
+        let Some(node) = object_key(&triple.object) else {
+            continue;
+        };
+        reads
+            .entry(key(&triple.subject))
+            .or_default()
+            .extend(graph.objects(&node, &ik("ref")).filter_map(object_key));
+    }
+    Ok(reads)
+}
+
 // ---------------------------------------------------------------------------------------
 // Publish: validate, then derive
 // ---------------------------------------------------------------------------------------
@@ -525,16 +549,21 @@ pub async fn derive(
     plan: &str,
     declared: Option<&str>,
 ) -> Result<BTreeSet<String>> {
-    derive_with(inv, plan, declared, BTreeSet::new()).await
+    derive_with(inv, plan, declared, BTreeMap::new()).await
 }
 
+/// What each step's private scripts need, by step IRI: or, for a publisher who may not read or
+/// run one of them, the refusal.
+pub(crate) type Called = BTreeMap<String, Result<BTreeSet<String>>>;
+
 /// [`derive`], with `called`: what the private scripts its steps run need, which their
-/// contracts do not say.
+/// contracts do not say. Only a step the door reports counts, since the door leaves out a step
+/// the result never reaches: a run never issues it.
 pub(crate) async fn derive_with(
     inv: &Invocation<'_>,
     plan: &str,
     declared: Option<&str>,
-    called: BTreeSet<String>,
+    mut called: Called,
 ) -> Result<BTreeSet<String>> {
     let answer = inv
         .issue(door_request(REQUIRES, plan))
@@ -550,6 +579,14 @@ pub(crate) async fn derive_with(
             processes.len()
         )));
     };
+    // Before anything is said about a step that did not resolve: a script this publisher may
+    // not read or run is refused in the same words whether it exists or not.
+    let mut behind = BTreeSet::new();
+    for step in graph.of_class(&ik("Step")) {
+        if let Some(needs) = called.remove(&step) {
+            behind.extend(needs?);
+        }
+    }
     let outcome = graph.iri(process, &ik("outcome"), "content")?;
     if outcome.as_deref() != Some(&format!("{OUTCOME}complete")) {
         let mut unresolved = Vec::new();
@@ -589,7 +626,7 @@ pub(crate) async fn derive_with(
     let derived: BTreeSet<String> = graph
         .objects(process, &ik("requires"))
         .filter_map(object_key)
-        .chain(called)
+        .chain(behind)
         .collect();
     if let Some(bad) = derived.iter().find(|s| is_deny_scope(s)) {
         return Err(Error::Endpoint(format!(

@@ -460,10 +460,12 @@ that counts a `GRAPH` block's patterns (a script's every run is one) into the st
   give the leading comment, the parameters' notes and defaults, or the graphs and other grants
   a run needs: those are at `urn:script:{name}`, for whoever may read it. Mark a script
   `public=true` and its contract says all of it. ⚠ That a name is published can still be
-  learned by asking for it, so do not put a secret in a script's name. The catalog itself needs
-  the kernel's inspect grant, and the action manifold offers a private query only to holders
-  of its run grant: one of them may be offered a script and then refused for want of a graph
-  grant, and the refusal names it.
+  learned by asking for it, so do not put a secret in a script's name. ⚠ A public plan's
+  contract names every grant its run needs, so if it runs a private script, that script's
+  grants (for a query, the graphs it reads) are in it. The catalog itself needs the kernel's
+  inspect grant, and the action manifold offers a private query only to holders of its run
+  grant (for a name with a `-`, of any run grant in its namespace): one of them may be offered
+  a script and then refused for want of a grant, and the refusal names it.
 
 ## Plans as scripts
 
@@ -508,10 +510,11 @@ holds on top: a run gets the derived set, narrowed to what the publisher held at
 the host's ceiling allows, intersected with the runner's own capability, and each step then
 meets its own target's floor inside the evaluator. A plan's runner needs no language grant.
 The set is derived at PUBLISH: if a step's target later asks for more, that step is refused
-(fail closed) until the plan is republished and derived again. A step that runs a private
-script (`urn:script:{name}:result` or `…:runs`) derives what that script needs from the script
-itself, since its contract does not say, so its publisher must be able to read or run it. ⚠ Name
-the script in the step: behind another name for it, only its run grant is derived, and the
+(fail closed) until the plan is republished and derived again. A step that runs a
+script (`urn:script:{name}:result` or `…:runs`, or its result read into an argument) derives
+what that script needs from the script itself, since a private one's contract does not say, so
+the plan's publisher must be able to read or run it. ⚠ Name the script itself: behind another
+name for it, only its run grant is derived, and the
 plan's runs are refused at that step.
 
 **Read or write, from the steps.** A plan whose every step is a `Source`, `Exists` or `Meta`

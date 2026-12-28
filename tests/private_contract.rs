@@ -56,6 +56,46 @@ const OUTER: &str = r#"@prefix ik: <https://ikigai-rs.dev/ns#> .
     ik:resolves <urn:script:team-inner:result> .
 "#;
 
+const PREFIX: &str = "@prefix ik: <https://ikigai-rs.dev/ns#> .\n";
+
+/// A plan of one step, `verb` on `target`, with `more` said about the step.
+fn one_step(verb: &str, target: &str, more: &str) -> String {
+    format!(
+        "{PREFIX}<urn:plan:outer> a ik:Process ; ik:step <urn:plan:outer:step:1> ;\n    \
+         ik:result <urn:plan:outer:step:1> .\n<urn:plan:outer:step:1> a ik:Step ; \
+         ik:verb \"{verb}\" ; ik:resolves <{target}> {more}.\n"
+    )
+}
+
+/// What the published plan `outer` says it requires.
+fn derived(kernel: &Kernel) -> String {
+    let record = ok(
+        kernel,
+        Verb::Source,
+        "urn:script:outer",
+        &[("as", "application/json")],
+    );
+    let from = record.find("\"requires\"").expect("a record says it");
+    record[from..].split(']').next().unwrap().to_string()
+}
+
+/// Publish the plan `outer` as someone holding `scopes` and the grant to write it.
+fn publish_outer(
+    kernel: &Kernel,
+    plan: &str,
+    scopes: &[&str],
+) -> std::result::Result<String, Error> {
+    let mut held = vec!["urn:cap:script:write:outer"];
+    held.extend_from_slice(scopes);
+    call(
+        kernel,
+        &cap(&held),
+        Verb::Sink,
+        "urn:script:outer",
+        &[("content", plan), ("language", "plan")],
+    )
+}
+
 /// Both doors' contracts, in both faces.
 fn contracts(kernel: &Kernel, name: &str) -> String {
     let mut all = String::new();
@@ -253,6 +293,138 @@ fn a_plan_learns_what_a_private_script_needs_only_for_a_publisher_who_may_run_it
             other => panic!("expected Denied, got {other:?}"),
         }
     });
+}
+
+/// A step also runs a script by reading its result into an argument. The engine's doors only:
+/// the double takes no argument from another resource.
+#[test]
+fn a_script_read_into_a_steps_argument_counts_as_run() {
+    let host = plan_host_of(Doors::Engine);
+    let kernel = &host.kernel;
+    publish(kernel, "team-inner", GREET, &[("language", "plan")]);
+    let plan = one_step(
+        "Source",
+        "urn:test:held",
+        "; ik:argument <urn:plan:outer:step:1:arg:in> ",
+    ) + "<urn:plan:outer:step:1:arg:in> a ik:Argument ; ik:inputName \"in\" ; \
+         ik:ref <urn:script:team-inner:result> .\n";
+    let inner = "urn:cap:script:run:team-inner";
+    denied(publish_outer(
+        kernel,
+        &plan,
+        &["urn:cap:script:run:team-other", CAP_GREET],
+    ));
+    publish_outer(kernel, &plan, &[inner, CAP_GREET]).unwrap();
+    assert!(derived(kernel).contains(CAP_GREET), "{}", derived(kernel));
+    let runner = cap(&["urn:cap:script:run:outer", inner, CAP_GREET]);
+    call(
+        kernel,
+        &runner,
+        Verb::Source,
+        "urn:script:outer:result",
+        &[],
+    )
+    .unwrap();
+}
+
+/// A step the result never reaches is never run, so what it would need is not asked of anyone,
+/// publisher or runner. The engine's doors only: the double runs every step.
+#[test]
+fn a_step_the_result_never_reaches_asks_for_nothing() {
+    let host = plan_host_of(Doors::Engine);
+    let kernel = &host.kernel;
+    publish(kernel, "team-inner", GREET, &[("language", "plan")]);
+    let plan = format!(
+        "{}<urn:plan:outer> ik:step <urn:plan:outer:step:2> .\n<urn:plan:outer:step:2> a ik:Step ; \
+         ik:verb \"Source\" ; ik:resolves <urn:script:team-inner:result> .\n",
+        one_step("Source", "urn:test:held", "")
+    );
+    publish_outer(kernel, &plan, &[]).unwrap();
+    assert!(!derived(kernel).contains("urn:cap:"), "{}", derived(kernel));
+    let runner = cap(&["urn:cap:script:run:outer"]);
+    call(
+        kernel,
+        &runner,
+        Verb::Source,
+        "urn:script:outer:result",
+        &[],
+    )
+    .unwrap();
+}
+
+/// A step that runs a private script for its effects derives what it needs too, and one that
+/// runs a private Lisp script derives what it always did: not the scopes the script names.
+#[test]
+fn a_run_for_effects_counts_and_a_lisp_scripts_own_scopes_do_not() {
+    both(|doors| {
+        let host = plan_host_of(doors);
+        let kernel = &host.kernel;
+        let inner = "urn:cap:script:run:team-inner";
+        publish(kernel, "team-inner", GREET, &[("language", "plan")]);
+        let effects = one_step("Sink", "urn:script:team-inner:runs", "");
+        publish_outer(kernel, &effects, &[inner, CAP_GREET]).unwrap();
+        assert!(derived(kernel).contains(CAP_GREET), "{}", derived(kernel));
+
+        publish(kernel, "team-inner", "(+ 1 2)", &[("requires", CAP_GREET)]);
+        publish_outer(kernel, OUTER, &[inner, "urn:cap:lisp"]).unwrap();
+        assert!(!derived(kernel).contains(CAP_GREET), "{}", derived(kernel));
+    });
+}
+
+/// A published script's author saves a draft that needs more. Whoever may only run the script
+/// does not learn that from a plan that runs it.
+#[test]
+fn a_plan_does_not_tell_what_someone_elses_draft_needs() {
+    both(|doors| {
+        let host = plan_host_of(doors);
+        let kernel = &host.kernel;
+        let plan = [("language", "plan")];
+        publish(kernel, "team-inner", GREET, &plan);
+        let draft = [("language", "plan"), ("state", "draft")];
+        publish(kernel, "team-inner", GREET_THEN_WRITE, &draft);
+        let answer = publish_outer(kernel, OUTER, &["urn:cap:script:run:team-inner", CAP_GREET]);
+        let said = match answer {
+            Ok(_) => derived(kernel),
+            Err(error) => error.to_string(),
+        };
+        assert!(!said.contains(CAP_VAULT), "{said}");
+    });
+}
+
+/// Retiring a public script takes its text out of its contract again.
+#[test]
+fn a_retired_public_scripts_contract_says_nothing_its_text_does() {
+    let host = sparql_host();
+    let public = [("language", "sparql"), ("public", "true")];
+    publish(&host.kernel, "team-marked", QUERY, &public);
+    assert!(contracts(&host.kernel, "team-marked").contains("marker-graph"));
+    ok(&host.kernel, Verb::Delete, "urn:script:team-marked", &[]);
+    let told = contracts(&host.kernel, "team-marked").to_lowercase();
+    assert!(
+        !told.contains("marker-") && !told.contains("4242"),
+        "{told}"
+    );
+}
+
+/// The run's own refusal lists what is missing as data, as the kernel's floor does for a public
+/// script: a host's door logs it.
+#[test]
+fn a_run_short_of_a_grant_lists_what_is_missing() {
+    let host = sparql_host();
+    let grant = "urn:cap:store:read:graph:urn:test:marker-graph";
+    for public in ["false", "true"] {
+        let args = [("language", "sparql"), ("public", public)];
+        publish(&host.kernel, "team-marked", QUERY, &args);
+        let error = call(
+            &host.kernel,
+            &cap(&["urn:cap:script:run:team-marked"]),
+            Verb::Source,
+            "urn:script:team-marked:result",
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(error.lacking(), [grant], "public={public}: {error}");
+    }
 }
 
 /// Root and the script's readers still see everything, at the script itself.
