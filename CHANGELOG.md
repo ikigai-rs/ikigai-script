@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.3
+
+### Fixed: a run's result is shown only to a caller who holds what the run held (ledger #1552)
+
+A run record (`urn:script:{name}:run:{id}`) now withholds the run's result, its error and the
+capability it ran under from a caller whose own grants do not cover every grant the run held.
+Whoever may read or run the script still sees that the run happened: its number, version, who
+ran it, when, and whether it succeeded. The text, JSON and Turtle faces all say that the rest
+is withheld.
+
+**Upgrading.** The default changed: **a teammate with fewer grants than whoever ran a script no
+longer sees results they see today.** Nothing stored changes, and records older releases wrote
+follow the new rule at the next read. Whoever ran a script still sees their own runs, while they
+hold what they held then, and root sees every run.
+
+- **To let someone see a script's results**, grant them what its runs hold: root reads the list
+  on the record's `capability` line. A grant must match exactly. A family (`urn:cap:x:*`) or a
+  wider path, host or namespace grant does not count, and a store time budget the run held
+  counts as a grant. An exclusion the caller holds in the same family, and the run did not, also
+  withholds the record.
+- **A script that reads another script's run records** is held to the same rule under its own
+  narrowed capability, so it must declare the grants those runs held.
+- **In JSON**, a withheld record has a `withheld` sentence and no `capability`, `result` or
+  `truncated`, and its `outcome` has only a `status`. `ikigai_script::Run` still reads it, with
+  `not given` for a failure's kind and message.
+- A stored record whose capability is missing or unreadable is now answered, withheld from
+  everyone but root; it was refused before. A record that does not parse at all is still
+  refused, and the parser's reason is given only to root.
+
 ## 0.7.2
 
 - Added `sparql::print_query`: the SPARQL text of a parsed query that means exactly what the query

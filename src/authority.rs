@@ -652,6 +652,42 @@ pub fn exclusions_about(scopes: &BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
+/// Whether `caller`'s own grants cover everything a run HELD (its recorded capability), so
+/// the caller may be shown what the run found: its result, its error text and the capability
+/// itself.
+///
+/// The question is core's: narrowed to what the run held ([`Capability::attenuate`]), would
+/// the caller hold the same? Attenuation keeps a grant only when it is held exactly, and
+/// keeps every exclusion of the caller's own, so:
+///
+/// - every grant the run held must be held **exactly**. A family (`urn:cap:x:*`) is one more
+///   token: a caller holding it literally covers a run that held it literally, a member of it
+///   does not cover the family, and the family does not cover a member. (That is why this is
+///   not `Capability::satisfies`, under which holding ANY member satisfies the family.) A
+///   wider path, host or namespace grant that a module would honor is not seen either, so a
+///   caller holding only that is not shown the run: it errs toward withholding.
+/// - an exclusion the caller holds and the run did not is something the run could reach and
+///   the caller cannot, so it is not covered; one in a family the run held no grant in
+///   narrowed nothing the run did, and does not count ([`exclusions_about`]).
+/// - root covers every run. No run is recorded as root: it is attenuated to its script's
+///   declaration before anything is recorded.
+/// - a capability that could not be read is covered by nobody else.
+///
+/// Whoever ran a script covers their own run while they hold what they held then, because
+/// what a run holds is its runner's capability attenuated.
+pub(crate) fn covers(caller: &Capability, held: &BTreeSet<String>) -> bool {
+    if caller.is_root() {
+        return true;
+    }
+    if held.contains(crate::model::UNREADABLE) {
+        return false;
+    }
+    caller
+        .attenuate(held.iter().cloned())
+        .scopes()
+        .is_some_and(|reach| exclusions_about(reach) == exclusions_about(held))
+}
+
 /// The publisher's `exclusions` that are about a script holding `granted`: those in a
 /// family one of its grants is in ([`exclusions_about`]).
 pub fn exclusions_for(
@@ -938,6 +974,59 @@ pub fn budget_grant_lowered(runner: &Capability, millis: u64) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covering_a_run_is_holding_exactly_what_it_held() {
+        let set = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        let (a, b, family) = ("urn:cap:x:read:a", "urn:cap:x:read:b", "urn:cap:x:read:*");
+        let not_b = "urn:cap:x:read:-b";
+        for (caller, held, want) in [
+            // Exact grants: all of them, and holding more is fine.
+            (&[a][..], &[a][..], true),
+            (&[a, b], &[a], true),
+            (&[a], &[a, b], false),
+            (&[], &[a], false),
+            // A family is a token: neither it nor a member stands for the other.
+            (&[a], &[family], false),
+            (&[a, b], &[family], false),
+            (&[family], &[a], false),
+            (&["urn:cap:x:*"], &[family], false),
+            (&["urn:cap:*"], &[a], false),
+            (&["*"], &[a], false),
+            (&[family], &[family], true),
+            // A run that held nothing read nothing its reader could not.
+            (&[], &[], true),
+            // The caller's exclusion counts when the run did not carry it…
+            (&[a, not_b], &[a], false),
+            (&[a, not_b], &[a, not_b], true),
+            // …and is about something the run held a grant in.
+            (&[a, "urn:cap:mail:-boss"], &[a], true),
+            // An exclusion the run carried asks nothing of the caller, and grants nothing.
+            (&[a], &[a, not_b], true),
+            (&[not_b], &[a, not_b], false),
+            // A principal is nobody else's.
+            (
+                &["urn:cap:principal:urn:t:bob"],
+                &["urn:cap:principal:urn:t:alice"],
+                false,
+            ),
+            // A capability that could not be read, even by someone holding that very text.
+            (&[a], &[crate::model::UNREADABLE], false),
+            (
+                &[crate::model::UNREADABLE],
+                &[crate::model::UNREADABLE],
+                false,
+            ),
+        ] {
+            let holder = Capability::scoped(caller.iter().copied());
+            assert_eq!(
+                covers(&holder, &set(held)),
+                want,
+                "{caller:?} against a run that held {held:?}"
+            );
+            assert!(covers(&Capability::root(), &set(held)), "root, {held:?}");
+        }
+    }
 
     fn set(xs: &[&str]) -> BTreeSet<String> {
         xs.iter().map(|s| s.to_string()).collect()

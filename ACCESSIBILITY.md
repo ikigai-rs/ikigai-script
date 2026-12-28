@@ -21,7 +21,8 @@ them. It is not a conformance claim. Adapted from the
 
 - **The plain faces** (`text/plain`, the default, `src/endpoints.rs` and `src/model.rs`): a
   script's source, a run record (`Run::render`: labeled lines `script:`, `version:`,
-  `principal:`, `started:`, `ended:`, `outcome:`, `capability:`, then the result), the catalog
+  `principal:`, `started:`, `ended:`, `outcome:`, `capability:`, then the result; or, for a caller
+  who may not see those, `outcome:` as one word and a `withheld:` line that says why), the catalog
   (one line per script: its IRI, state, `public`, version and last run), the new version's or
   run's IRI after a write, `retired …`, and `true` or `false` for an existence check.
 - **Refusals and errors**, mostly in `src/endpoints.rs`, with more in `src/plan.rs`,
@@ -48,7 +49,8 @@ has no binary, so it writes nothing to a terminal.
   the faces or parameters that are accepted.
 - A face that is not served is refused, never substituted.
 - The plain run record labels every field with a word, states its outcome in words (`running`,
-  `ok`, `failed (<kind>): <message>`), marks a result cut to the recorded size `(truncated)`, and
+  `ok`, `failed (<kind>): <message>`, or only `failed` where the error is withheld), says in a
+  sentence when details are withheld, marks a result cut to the recorded size `(truncated)`, and
   says `unstamped (the kernel has no clock)` rather than inventing a time. Times are
   `xsd:dateTime` in UTC.
 - The catalog marks a record it cannot read `BROKEN:` with the reason, and an empty catalog
@@ -74,6 +76,7 @@ in [CI](.github/workflows/ci.yml). They assert text and behavior, not usability 
 | Refusal wording for drafts, grants, parameters and graph-free queries | Pass | `cargo test --test refusals --test lifecycle --test run_records --lib`, tools and date above. All 8 tests in `tests/refusals.rs` passed, including: `a_sparql_drafts_author_is_told_it_is_a_draft_not_that_lisp_is_missing`, `a_drafts_other_readers_are_told_it_is_absent_and_the_run_gate_still_holds`, `a_drafts_hint_names_a_door_that_takes_its_language`, `a_draft_is_reported_before_the_run_grant_it_will_also_need`, `a_namespaced_scripts_contract_says_what_its_run_gate_is_and_why`, `a_query_that_reads_no_graph_is_refused_saying_why` and `a_reserved_parameter_name_is_refused_naming_every_reserved_name`. Checks their specific messages and authority behavior; not all refusals or comprehension. |
 | Successful run and retirement wording | Pass | Same command, tools and date. `tests/lifecycle.rs`: `a_run_for_effects_is_recorded` asserts `outcome:    ok`; `a_retired_script_is_readable_and_never_runs` asserts `retired urn:script:old`. Does not check every field's presentation. |
 | Failed and cancelled run wording | Pass | Same command, tools and date. `tests/run_records.rs`: `a_failed_runs_record_keeps_the_errors_own_kind` asserts `failed (<kind>)` for its four supplied error kinds; `a_run_its_caller_stopped_waiting_for_is_recorded_as_cancelled` asserts `failed (cancelled)` and that the message names the script. Does not evaluate runner messages for readability. |
+| Withheld run wording | Pass | `cargo test --test run_record_readers` on 2026-12-28 at 0.7.3, macOS. Asserts the `withheld` sentence in the text, JSON and Turtle faces and the plain face's labels. Does not evaluate comprehension. |
 | Result truncation at a character boundary | Pass | Same command, tools and date. `src/model.rs`: `model::tests::truncation_respects_characters` checks the byte limit preserves a UTF-8 character boundary. Does not test whether the truncation notice explains enough. |
 | UTC timestamp and missing-clock wording | Pass | `cargo test --doc`, tools and date above. The `model::when` doctest in `src/model.rs` asserts two UTC timestamps and `unstamped (the kernel has no clock)`. Does not test how a host announces dates. |
 | Other messages, catalog notices and door descriptions | Blocked | No comprehensive wording or usability check was run. Existing selected assertions do not establish that every message names its subject, gives a useful next step or reads clearly. |

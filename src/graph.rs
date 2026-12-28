@@ -13,6 +13,7 @@
 //!     prov:wasAssociatedWith <principal> ;                            who, as the door minted it
 //!     prov:startedAtTime "…"^^xsd:dateTime ; prov:endedAtTime "…"^^xsd:dateTime ;
 //!     ik:outcome <urn:script:outcome:ok> | <urn:script:outcome:failed>   absent while running
+//!     rdfs:comment "…"                                 to a caller the details are withheld from
 //! ```
 //!
 //! A run reaches its script through the version it used, so "every run of this script" and
@@ -26,10 +27,10 @@
 
 use std::collections::HashSet;
 
-use oxrdf::{vocab::rdf, vocab::xsd, Literal, NamedNode, Triple};
+use oxrdf::{vocab::rdf, vocab::rdfs, vocab::xsd, Literal, NamedNode, Triple};
 use oxttl::TurtleSerializer;
 
-use crate::model::{when, Outcome, Run};
+use crate::model::{when, Outcome, Run, WITHHELD};
 use crate::name;
 
 /// The shared vocabulary's namespace.
@@ -109,8 +110,10 @@ impl Graph {
         Some(subject)
     }
 
-    /// A run record: what [`Graph::run`] says, and who ran it when.
-    pub(crate) fn record(&mut self, record: &Run) {
+    /// A run record: what [`Graph::run`] says, and who ran it when. To a caller who does not
+    /// cover the run (`covered` is false) it also says that the details are withheld; the
+    /// graph carries none of them for anyone.
+    pub(crate) fn record(&mut self, record: &Run, covered: bool) {
         let Some(subject) = self.run(
             &record.iri(),
             &record.name,
@@ -126,6 +129,13 @@ impl Graph {
         }
         if let Some(started) = record.started {
             self.add(&subject, term(PROV, "startedAtTime"), date_time(started));
+        }
+        if !covered {
+            self.add(
+                &subject,
+                rdfs::COMMENT.into_owned(),
+                Literal::new_simple_literal(WITHHELD),
+            );
         }
     }
 
