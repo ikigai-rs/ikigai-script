@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.7.4
+
+### Fixed: a private script's contract no longer repeats its text (ledger #1552)
+
+Anyone who could reach the door and knew a published query's or plan's name could ask for its
+contract (`Meta` on `urn:script:{name}:result` or `…:runs`), and it repeated the script's
+leading comment, its parameters' notes and defaults, and the graphs and other grants a run
+needs. It did not show the program. It says those now only for a script marked `public=true`. A
+private script's contract keeps its parameters' names and types, its faces, the kind of script
+and the run grant. Whoever may read the script finds the rest at `urn:script:{name}`.
+
+That a name is published can still be learned by asking for it.
+
+**Upgrading.** Nothing stored changes, and scripts already published follow the new rule at once.
+
+- **An assistant choosing among private scripts sees less about each**: the name, and the
+  parameters' names and types. Mark a script public, or let the assistant read it, to give it
+  the description.
+- **A caller with the run grant but not a graph grant** is now offered the script, and is
+  refused when they run it, naming what is missing. The whole list is checked before the
+  first step, so a plan never does half its work.
+- **Publishing a plan that runs a private script** needs a grant to read or run that script. A
+  step must name the script itself: behind another name for it, the plan's runs are refused at
+  that step. Plans already published keep the grants they derived.
+- `plan::derive` alone derives only the run grant for such a step, as `urn:plan:requires` does.
+
 ## 0.7.3
 
 ### Fixed: a run's result is shown only to a caller who holds what the run held (ledger #1552)

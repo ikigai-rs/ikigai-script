@@ -516,10 +516,25 @@ pub async fn validate(inv: &Invocation<'_>, plan: &str) -> Result<()> {
 /// requirement, and storing the rest would be storing a floor as the requirement. Refused
 /// on `requires` when the publisher states a `requires` that is not exactly the derived set,
 /// naming it: an author can neither under- nor over-declare.
+///
+/// ⚠ A step that runs a script which is not public derives that script's run gate alone: a
+/// private script's contract does not say what else its run needs. Publishing a plan through
+/// this crate adds the rest from the script itself.
 pub async fn derive(
     inv: &Invocation<'_>,
     plan: &str,
     declared: Option<&str>,
+) -> Result<BTreeSet<String>> {
+    derive_with(inv, plan, declared, BTreeSet::new()).await
+}
+
+/// [`derive`], with `called`: what the private scripts its steps run need, which their
+/// contracts do not say.
+pub(crate) async fn derive_with(
+    inv: &Invocation<'_>,
+    plan: &str,
+    declared: Option<&str>,
+    called: BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
     let answer = inv
         .issue(door_request(REQUIRES, plan))
@@ -574,6 +589,7 @@ pub async fn derive(
     let derived: BTreeSet<String> = graph
         .objects(process, &ik("requires"))
         .filter_map(object_key)
+        .chain(called)
         .collect();
     if let Some(bad) = derived.iter().find(|s| is_deny_scope(s)) {
         return Err(Error::Endpoint(format!(

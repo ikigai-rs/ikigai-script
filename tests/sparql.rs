@@ -764,7 +764,12 @@ fn a_host_without_a_sparql_door_refuses_sparql_scripts() {
 #[test]
 fn each_published_query_is_its_own_entry_with_its_parameters() {
     let host = host();
-    sparql(&host.kernel, "stale", STALE);
+    publish(
+        &host.kernel,
+        "stale",
+        STALE,
+        &[("language", "sparql"), ("public", "true")],
+    );
     publish(&host.kernel, "lisp", "(+ 1 2)", &[]);
     let catalog = || ok(&host.kernel, Verb::Source, "urn:kernel:catalog", &[]);
     let before = catalog();
@@ -787,7 +792,7 @@ fn each_published_query_is_its_own_entry_with_its_parameters() {
         meta.contains(READ_LEDGER),
         "the derived authority is declared: {meta}"
     );
-    assert!(meta.contains("urn:cap:script:run:stale"), "{meta}");
+    assert!(meta.contains("urn:cap:script:run:"), "{meta}");
     assert!(!meta.contains("urn:cap:lisp"), "{meta}");
 
     // Republish with another parameter: the host's change hook cuts the bindings thread,

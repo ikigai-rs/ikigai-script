@@ -431,6 +431,22 @@ fn a_private_drafts_contract_says_nothing_its_text_does() {
         &[("content", query), ("language", "sparql")],
     )
     .unwrap();
+    assert_ne!(meta(k), meta_of_nothing(k));
+    assert!(!meta(k).contains("secret"), "{}", meta(k));
+    // Marked public, its contract says what its text does.
+    call_as(
+        k,
+        ALICE,
+        &author,
+        Verb::Sink,
+        "urn:script:q",
+        &[
+            ("content", query),
+            ("language", "sparql"),
+            ("public", "true"),
+        ],
+    )
+    .unwrap();
     assert!(meta(k).contains("secret"));
 }
 

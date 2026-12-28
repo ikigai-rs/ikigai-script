@@ -178,7 +178,7 @@ what a grant reaches.
   a NotFound included, hangs from the script's golden thread, so a publish or retire cuts it.
 - A SPARQL query or plan that was never published has **no catalog entry of its own**. `Meta`
   is answered to anyone who can reach the door, and the script's own contract is made of its
-  text (its parameters and leading comment), so a draft wears the generic contract until it is
+  text (its parameters and, when it is public, its leading comment), so a draft wears the generic contract until it is
   published.
 - **A run of a draft is refused for its state**, whatever its language: `Conflict`, "… is a
   draft; publish it to run it", to its author (and root), before any run grant is checked, and
@@ -453,10 +453,17 @@ that counts a `GRAPH` block's patterns (a script's every run is one) into the st
 - **The store grants** its runners need: the exact `urn:cap:store:read:graph:<iri>` (and
   write) tokens. A root runner of a query over `GRAPH ?g` that a root published lists the
   store's graphs through `urn:iki:store:graphs`, under the broad `urn:cap:store:read` it holds.
-- ⚠ **A script's contract is public.** `Meta` is answered from the description, unguarded, so
-  anyone who can reach the door can learn a published query's parameter names and types (not
-  its text, which stays behind the read grant). The catalog itself needs the kernel's inspect
-  grant, and the action manifold offers a private query only to holders of its run grant.
+- ⚠ **A script's contract is public, so a private script's says little.** `Meta` is answered
+  from the description, unguarded, so anyone who can reach the door can ask for it. For a
+  published query or plan that is not marked public, it gives the parameters' names and types,
+  whether each may be left out, the faces, the kind of script and the run grant. It does not
+  give the leading comment, the parameters' notes and defaults, or the graphs and other grants
+  a run needs: those are at `urn:script:{name}`, for whoever may read it. Mark a script
+  `public=true` and its contract says all of it. ⚠ That a name is published can still be
+  learned by asking for it, so do not put a secret in a script's name. The catalog itself needs
+  the kernel's inspect grant, and the action manifold offers a private query only to holders
+  of its run grant: one of them may be offered a script and then refused for want of a graph
+  grant, and the refusal names it.
 
 ## Plans as scripts
 
@@ -501,7 +508,11 @@ holds on top: a run gets the derived set, narrowed to what the publisher held at
 the host's ceiling allows, intersected with the runner's own capability, and each step then
 meets its own target's floor inside the evaluator. A plan's runner needs no language grant.
 The set is derived at PUBLISH: if a step's target later asks for more, that step is refused
-(fail closed) until the plan is republished and derived again.
+(fail closed) until the plan is republished and derived again. A step that runs a private
+script (`urn:script:{name}:result` or `…:runs`) derives what that script needs from the script
+itself, since its contract does not say, so its publisher must be able to read or run it. ⚠ Name
+the script in the step: behind another name for it, only its run grant is derived, and the
+plan's runs are refused at that step.
 
 **Read or write, from the steps.** A plan whose every step is a `Source`, `Exists` or `Meta`
 runs as a READ at `…:result`, cacheable exactly as far as its least cacheable step (a republish
