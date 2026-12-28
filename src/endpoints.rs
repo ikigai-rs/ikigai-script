@@ -2608,6 +2608,24 @@ struct RunEndpoint {
     shared: Arc<SpaceConfig>,
 }
 
+/// The refusal for a record the backend could not read. Its own words can quote the record (a
+/// parser names the value it did not expect, and the column it stopped at), and nobody can
+/// say what a run held when its record does not parse, so they go to root alone. The error's
+/// type is kept where a caller acts on it: `Unavailable` is worth a retry.
+fn unreadable_run(inv: &Invocation<'_>, name: &str, id: u64, error: Error) -> Error {
+    if inv.capability.is_root() {
+        return error;
+    }
+    let message = format!(
+        "{} could not be read; the reason is shown only to the host's own (root) authority",
+        name::run_iri(name, id)
+    );
+    match error {
+        Error::Unavailable(_) => Error::Unavailable(message),
+        _ => Error::Endpoint(message),
+    }
+}
+
 #[async_trait]
 impl Endpoint for RunEndpoint {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
@@ -2621,8 +2639,8 @@ impl Endpoint for RunEndpoint {
         // Sink's target whenever the endpoint ran (ikigai-core 0.1.95; pinned in
         // `tests/lifecycle.rs`).
         inv.depends_on(name::part_iri(&name, "runs"));
-        // A run record says who ran what: readable by the script's readers and its named
-        // runners, never through the public grants.
+        // THAT a run happened is for the script's readers and its named runners, never for the
+        // public grants. What it found and held is checked below, against the run.
         if !may(inv, Act::Read, &name) && !may(inv, Act::Run, &name) {
             return Err(Error::Denied(
                 format!(
@@ -2647,7 +2665,11 @@ impl Endpoint for RunEndpoint {
             ),
         });
         let run = match id {
-            Ok(id) => self.shared.backend.run(&name, id)?,
+            Ok(id) => self
+                .shared
+                .backend
+                .run(&name, id)
+                .map_err(|e| unreadable_run(inv, &name, id, e))?,
             Err(_) if inv.request.verb == Verb::Exists => None,
             Err(e) => return Err(e),
         };
@@ -2658,22 +2680,30 @@ impl Endpoint for RunEndpoint {
                 let mut run = run.ok_or_else(|| {
                     Error::NotFound(format!("urn:script:{name} has no run {id_text}"))
                 })?;
+                // ★ The result, the error text and the capability are what the RUN could reach,
+                // and a grant on the script is not a grant on that (ledger #1552): they go to
+                // a caller whose own grants cover all the run held, judged on the stored
+                // capability, so on every record an older release wrote as well.
+                let covered = authority::covers(inv.capability, &run.capability);
                 // Every grant the run held, and only the exclusions about them: one in a
                 // family it held no grant in (its publisher's or its runner's own policy)
-                // narrowed nothing it did. The stored record keeps them all; this applies to
-                // records an older release wrote as well.
+                // narrowed nothing it did. The stored record keeps them all.
                 run.capability = authority::exclusions_about(&run.capability);
                 let finished = run.outcome != Outcome::Running;
                 let repr = match want {
-                    JSON => json(&run)?,
                     TURTLE => {
                         let mut graph = crate::graph::Graph::default();
-                        graph.record(&run);
+                        graph.record(&run, covered);
                         turtle(graph)?
                     }
-                    _ => plain(run.render()),
+                    JSON if covered => json(&run)?,
+                    JSON => json(&run.withheld())?,
+                    _ if covered => plain(run.render()),
+                    _ => plain(run.withheld().render()),
                 };
-                // A finished run never changes again; one still running will.
+                // A finished run never changes again; one still running will. What THIS caller
+                // is shown depends on what they hold, and the kernel keeps an answer per
+                // capability (`tests/run_record_readers.rs` pins both orders).
                 Ok(if finished { repr.cacheable() } else { repr })
             }
             other => Err(unsupported("script-run", other)),
@@ -2694,14 +2724,20 @@ impl Endpoint for RunEndpoint {
         Description::new("script-run")
             .title("One run of a script")
             .summary(
-                "A recorded run: principal, version, capability, start and end, outcome, the \
-                 result (up to 64 KiB) and the host's trace span when it traced. Needs the \
-                 script's read or run grant.",
+                "A recorded run. The script's read or run grant shows that it happened: \
+                 principal, version, start and end, whether it succeeded, and the host's trace \
+                 span when it traced. The result (up to 64 KiB), the error and the capability \
+                 it ran under are shown only to a caller whose own grants cover every grant the \
+                 run held; to anyone else the record says they are withheld.",
             )
             .verb(Verb::Meta)
             .action(
                 ActionSpec::new(Verb::Source)
-                    .summary("The run record, as text, JSON, or a PROV-O graph (Turtle).")
+                    .summary(
+                        "The run record, as text, JSON, or a PROV-O graph (Turtle), with the \
+                         result, error and capability withheld from a caller whose own grants \
+                         do not cover the run's.",
+                    )
                     .input(name_arg())
                     .input(id())
                     .input(record_as_arg())
@@ -2930,12 +2966,8 @@ impl Endpoint for CatalogEndpoint {
                     last = backend.last_run(&name).ok().flatten();
                     entry.last_run = last.as_ref().map(|run| LastRun {
                         iri: run.iri(),
-                        status: match run.outcome {
-                            Outcome::Running => "running",
-                            Outcome::Ok => "ok",
-                            Outcome::Failed { .. } => "failed",
-                        }
-                        .to_string(),
+                        // The status alone, never the error's kind or text.
+                        status: run.outcome.status().to_string(),
                         ended: run.ended,
                     });
                 }

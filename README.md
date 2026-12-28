@@ -47,7 +47,8 @@ verbs, its caching, its golden threads and its trace are the kernel's, unchanged
   dropped before it finishes (its caller stopped waiting, or the host timed it out) is recorded
   as failed, `cancelled`, never left `running`. A run record, its absence included, hangs
   from `urn:script:{name}:runs`, which every run cuts, a failed one included (the kernel cuts a Sink's target when the
-  endpoint ran, whatever it answered; ikigai-core 0.1.95).
+  endpoint ran, whatever it answered; ikigai-core 0.1.95). Who is shown its result is in
+  "Who sees a run's result" below.
 - **Versions are content.** Every publish stores a version named by the sha256 of its
   language, declared capability and source (`sha256:` and hex, the ecosystem's tagged
   digest). The head moves; old versions stay fetchable by name.
@@ -88,6 +89,16 @@ run's) grants is in: a publisher holding `urn:cap:fs:read:-/srv/payroll` publish
 that reads `urn:cap:fs:read:/srv` and its compiled form names the exclusion; a script that
 reads no files does not. Every run is still attenuated with every exclusion, so this only
 narrows what is shown, never what a run may touch.
+
+**Who sees a run's result.** Whoever may read or run a script sees that a run of it happened:
+its number, version, who ran it, when, and whether it succeeded. The result, the error (its kind
+and its text) and the capability are what the run could reach, so they are shown only to a
+caller whose own grants cover every grant the run held; to anyone else the record says, in every
+face, that they are withheld. Covering is core's own narrowing: each grant held exactly (a
+family, or a wider path, host or namespace grant, does not stand for a member), and no exclusion
+in the same families that the run did not carry. Whoever ran a script covers their own run while
+they hold what they held then, root covers every run, and a stored record that does not say what
+its run held is covered by root alone.
 
 **Namespaces.** Each of the four may be held for one script or for a NAMESPACE of them:
 `urn:cap:script:{act}:{namespace}-*` covers every name that begins `{namespace}-`
@@ -195,7 +206,8 @@ and SPARQL read them as one graph and two answers merge without renaming.
     prov:used <urn:script:{name}:version:{digest}> ;          the version that ran
     prov:wasAssociatedWith <principal> ;                      as the door minted it (when an IRI)
     prov:startedAtTime "…"^^xsd:dateTime ; prov:endedAtTime "…"^^xsd:dateTime ;
-    ik:outcome <urn:script:outcome:ok>                         or …:failed; absent while running
+    ik:outcome <urn:script:outcome:ok> ;                       or …:failed; absent while running
+    rdfs:comment "…"                     only to a caller the run's details are withheld from
 ```
 
 A run reaches its script through the version it used, so "every run of this script" and "its
@@ -206,7 +218,8 @@ vocabulary.
 ⚠ **The graph carries less than the JSON**, because the vocabulary has no term for the rest and
 this crate does not invent `ik:` terms: a script's state, public flag, language, declared and
 granted capability and exclusions; a run's capability, failure kind and message, result, and
-trace span. Use `as=application/json` for those.
+trace span. Use `as=application/json` for those, which answers a run's capability, failure and
+result only to a caller who covers the run.
 
 ## Mounting it
 

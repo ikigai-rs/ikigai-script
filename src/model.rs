@@ -289,11 +289,29 @@ pub enum Outcome {
         /// `conflict`, `invalid-argument`, `timeout`, `unavailable`, `over-budget`,
         /// `depth-exceeded`, `endpoint`, …), or `cancelled` for a run whose request was
         /// dropped before it finished. An older record may say `other` for a kind
-        /// outside the first seven.
+        /// outside the first seven. `not given` when read from a record without one, such as
+        /// the JSON a caller is answered when the details are withheld ([`WITHHELD`]).
+        #[serde(default = "not_given")]
         kind: String,
-        /// The error, as text.
+        /// The error, as text; `not given` as for `kind`.
+        #[serde(default = "not_given")]
         message: String,
     },
+}
+
+fn not_given() -> String {
+    "not given".to_string()
+}
+
+impl Outcome {
+    /// `running`, `ok` or `failed`: how a run ended, and nothing about why.
+    pub(crate) fn status(&self) -> &'static str {
+        match self {
+            Outcome::Running => "running",
+            Outcome::Ok => "ok",
+            Outcome::Failed { .. } => "failed",
+        }
+    }
 }
 
 /// The longest result a run record keeps; a longer one is cut there and marked.
@@ -315,7 +333,13 @@ pub struct Run {
     pub principal: String,
     /// The capability the run executed under, exactly: grants and exclusions. Stored
     /// whole; `urn:script:{name}:run:{id}` answers every grant and only the exclusions about
-    /// them ([`crate::authority::exclusions_about`]).
+    /// them ([`crate::authority::exclusions_about`]), and answers them only to a caller whose
+    /// own grants cover them ([`WITHHELD`]).
+    ///
+    /// Read leniently: a record whose capability is missing, or is not a list of strings,
+    /// still reads, holding one entry that says it could not be read and that no caller but
+    /// root covers. It never reads as the empty set, which says the run held nothing.
+    #[serde(default = "unreadable", deserialize_with = "capability_or_unreadable")]
     pub capability: BTreeSet<String>,
     /// When it started, from the kernel's clock.
     pub started: Option<u64>,
@@ -326,10 +350,97 @@ pub struct Run {
     /// What it answered, as text, up to [`MAX_RECORDED_RESULT`] bytes.
     pub result: Option<String>,
     /// Whether `result` was cut.
+    #[serde(default)]
     pub truncated: bool,
     /// The trace span the host's tracer gave the run's request, when the host traced it:
     /// the key into the host's trace, which holds every verb the script issued.
     pub trace_span: Option<u64>,
+}
+
+/// What stands for a recorded capability that is missing or is not a list of strings. It has
+/// spaces, so it is no capability scope anyone could hold.
+pub(crate) const UNREADABLE: &str = "unreadable: the record does not say what this run held";
+
+fn unreadable() -> BTreeSet<String> {
+    BTreeSet::from([UNREADABLE.to_string()])
+}
+
+fn capability_or_unreadable<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> std::result::Result<BTreeSet<String>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_else(|_| unreadable()))
+}
+
+/// What a run record says, in every face, to a caller whose own grants do not cover every
+/// grant the run held. One sentence for every run, so it tells nothing about this one: not
+/// what is withheld, how long it is, or which grant is missing.
+pub const WITHHELD: &str = "this run's result, error text and capability are shown only to a \
+                            caller whose own grants cover every grant the run held";
+
+/// A run as a caller who does not cover it is answered: that it happened, never what it
+/// found or held. A type of its own, so a field added to [`Run`] is withheld until someone
+/// adds it here.
+#[derive(Serialize)]
+pub(crate) struct WithheldRun<'a> {
+    schema: u32,
+    name: &'a str,
+    id: u64,
+    version: &'a str,
+    principal: &'a str,
+    started: Option<u64>,
+    ended: Option<u64>,
+    outcome: WithheldOutcome,
+    withheld: &'static str,
+    trace_span: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct WithheldOutcome {
+    status: &'static str,
+}
+
+impl WithheldRun<'_> {
+    /// The plain face: [`Run::render`]'s lines, without what is withheld.
+    pub(crate) fn render(&self) -> String {
+        let mut text = facts(
+            self.name,
+            self.id,
+            self.version,
+            self.principal,
+            self.started,
+            self.ended,
+            self.outcome.status,
+        );
+        text.push_str(&format!("  withheld:   {WITHHELD}\n"));
+        text.push_str(&trace_line(self.trace_span));
+        text
+    }
+}
+
+/// The lines every caller is shown, whatever else they are.
+fn facts(
+    name: &str,
+    id: u64,
+    version: &str,
+    principal: &str,
+    started: Option<u64>,
+    ended: Option<u64>,
+    outcome: &str,
+) -> String {
+    format!(
+        "{}\n  script:     {}\n  version:    {version}\n  principal:  {principal}\n  \
+         started:    {}\n  ended:      {}\n  outcome:    {outcome}\n",
+        crate::name::run_iri(name, id),
+        crate::name::script_iri(name),
+        when(started),
+        when(ended),
+    )
+}
+
+fn trace_line(span: Option<u64>) -> String {
+    span.map(|span| format!("  trace span: {span}\n"))
+        .unwrap_or_default()
 }
 
 impl Run {
@@ -338,22 +449,44 @@ impl Run {
         crate::name::run_iri(&self.name, self.id)
     }
 
-    /// The plain face: one fact per line.
+    /// This run as a caller who does not cover it is answered.
+    pub(crate) fn withheld(&self) -> WithheldRun<'_> {
+        WithheldRun {
+            schema: self.schema,
+            name: &self.name,
+            id: self.id,
+            version: &self.version,
+            principal: &self.principal,
+            started: self.started,
+            ended: self.ended,
+            outcome: WithheldOutcome {
+                status: self.outcome.status(),
+            },
+            withheld: WITHHELD,
+            trace_span: self.trace_span,
+        }
+    }
+
+    /// The plain face: one fact per line, the WHOLE record. It checks nobody's grants:
+    /// `urn:script:{name}:run:{id}` answers it only to a caller who covers the run
+    /// ([`WITHHELD`]), and a host that renders a run it read from its [`crate::Backend`]
+    /// decides for itself who sees it.
     pub fn render(&self) -> String {
         let outcome = match &self.outcome {
-            Outcome::Running => "running".to_string(),
-            Outcome::Ok => "ok".to_string(),
             Outcome::Failed { kind, message } => format!("failed ({kind}): {message}"),
+            other => other.status().to_string(),
         };
-        let mut text = format!(
-            "{}\n  script:     {}\n  version:    {}\n  principal:  {}\n  started:    {}\n  \
-             ended:      {}\n  outcome:    {outcome}\n  capability: {}\n",
-            self.iri(),
-            crate::name::script_iri(&self.name),
-            self.version,
-            self.principal,
-            when(self.started),
-            when(self.ended),
+        let mut text = facts(
+            &self.name,
+            self.id,
+            &self.version,
+            &self.principal,
+            self.started,
+            self.ended,
+            &outcome,
+        );
+        text.push_str(&format!(
+            "  capability: {}\n",
             if self.capability.is_empty() {
                 "(none)".to_string()
             } else {
@@ -363,10 +496,8 @@ impl Run {
                     .collect::<Vec<_>>()
                     .join(" ")
             },
-        );
-        if let Some(span) = self.trace_span {
-            text.push_str(&format!("  trace span: {span}\n"));
-        }
+        ));
+        text.push_str(&trace_line(self.trace_span));
         if let Some(result) = &self.result {
             text.push_str(&format!(
                 "  result{}:\n{result}\n",
