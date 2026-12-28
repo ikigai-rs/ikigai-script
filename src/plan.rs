@@ -549,21 +549,26 @@ pub async fn derive(
     plan: &str,
     declared: Option<&str>,
 ) -> Result<BTreeSet<String>> {
-    derive_with(inv, plan, declared, BTreeMap::new()).await
+    derive_with(inv, plan, declared, Called::new()).await
 }
 
-/// What each step's private scripts need, by step IRI: or, for a publisher who may not read or
+/// Each step with what the private scripts it runs need: or, for a publisher who may not read or
 /// run one of them, the refusal.
-pub(crate) type Called = BTreeMap<String, Result<BTreeSet<String>>>;
+pub(crate) type Called = Vec<(Step, Result<BTreeSet<String>>)>;
 
 /// [`derive`], with `called`: what the private scripts its steps run need, which their
 /// contracts do not say. Only a step the door reports counts, since the door leaves out a step
 /// the result never reaches: a run never issues it.
+///
+/// ⚠ A door may name the steps its own way (the engine renumbers them), so a reported step is
+/// found in the plan by its verb and what it resolves, never by its IRI. If one is not found,
+/// every step counts: too many grants are refused where the author can see it, and too few would
+/// fail at every run.
 pub(crate) async fn derive_with(
     inv: &Invocation<'_>,
     plan: &str,
     declared: Option<&str>,
-    mut called: Called,
+    called: Called,
 ) -> Result<BTreeSet<String>> {
     let answer = inv
         .issue(door_request(REQUIRES, plan))
@@ -581,9 +586,19 @@ pub(crate) async fn derive_with(
     };
     // Before anything is said about a step that did not resolve: a script this publisher may
     // not read or run is refused in the same words whether it exists or not.
-    let mut behind = BTreeSet::new();
+    let mut reached = BTreeSet::new();
     for step in graph.of_class(&ik("Step")) {
-        if let Some(needs) = called.remove(&step) {
+        reached.insert((
+            graph.literal(&step, &ik("verb"), "content")?,
+            graph.iri(&step, &ik("resolves"), "content")?,
+        ));
+    }
+    let asked = |step: &Step| (Some(step.verb.clone()), Some(step.resolves.clone()));
+    let in_plan: BTreeSet<_> = called.iter().map(|(step, _)| asked(step)).collect();
+    let every_step = !reached.is_subset(&in_plan);
+    let mut behind = BTreeSet::new();
+    for (step, needs) in called {
+        if every_step || reached.contains(&asked(&step)) {
             behind.extend(needs?);
         }
     }

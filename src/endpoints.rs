@@ -693,7 +693,7 @@ impl Endpoint for ScriptEndpoint {
     }
 }
 
-/// What the scripts a plan's steps run need, by step, beyond the run gate a private script's
+/// What the scripts a plan's steps run need, step by step, beyond the run gate a private script's
 /// contract declares ([`tells`]).
 ///
 /// A step runs a script by resolving it, and by reading its result into an argument. Each is
@@ -713,7 +713,7 @@ fn called_requires(inv: &Invocation<'_>, shared: &SpaceConfig, source: &str) -> 
                     needs.extend(script_requires(inv, shared, verb, iri)?);
                     Ok(needs)
                 });
-            (step.iri, needs)
+            (step, needs)
         })
         .collect())
 }

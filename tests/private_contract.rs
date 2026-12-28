@@ -327,6 +327,58 @@ fn a_script_read_into_a_steps_argument_counts_as_run() {
     .unwrap();
 }
 
+/// The engine's doors renumber a plan's steps in their answers, so what a script needs is found
+/// whatever the plan calls the step that runs it.
+#[test]
+fn a_plans_own_names_for_its_steps_do_not_hide_what_they_run() {
+    both(|doors| {
+        let host = plan_host_of(doors);
+        let kernel = &host.kernel;
+        publish(kernel, "team-inner", GREET, &[("language", "plan")]);
+        let inner = "urn:cap:script:run:team-inner";
+        for name in ["step:greet", "step:0", "step:7", "other"] {
+            let plan = OUTER.replace("step:1", name);
+            denied(publish_outer(
+                kernel,
+                &plan,
+                &["urn:cap:script:run:team-other", CAP_GREET],
+            ));
+            publish_outer(kernel, &plan, &[inner, CAP_GREET])
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(
+                derived(kernel).contains(CAP_GREET),
+                "{name}: {}",
+                derived(kernel)
+            );
+            let runner = cap(&["urn:cap:script:run:outer", inner, CAP_GREET]);
+            let result = "urn:script:outer:result";
+            call(kernel, &runner, Verb::Source, result, &[])
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    });
+}
+
+/// A script the publisher may not read or run is refused in the same words whether it exists or
+/// not, when another of the plan's steps cannot be read either.
+#[test]
+fn an_unresolved_step_does_not_change_what_a_refused_publisher_hears() {
+    both(|doors| {
+        let host = plan_host_of(doors);
+        let kernel = &host.kernel;
+        let plan = format!(
+            "{PREFIX}<urn:plan:outer> a ik:Process ; ik:step <urn:plan:outer:step:1> , \
+             <urn:plan:outer:step:2> ; ik:result <urn:plan:outer:step:2> .\n\
+             <urn:plan:outer:step:1> a ik:Step ; ik:verb \"Source\" ; ik:resolves <urn:test:nowhere> .\n\
+             <urn:plan:outer:step:2> a ik:Step ; ik:verb \"Source\" ; \
+             ik:resolves <urn:script:team-inner:result> ; ik:pipeFrom <urn:plan:outer:step:1> .\n"
+        );
+        let other = ["urn:cap:script:run:team-other"];
+        let absent = denied(publish_outer(kernel, &plan, &other));
+        publish(kernel, "team-inner", GREET, &[("language", "plan")]);
+        assert_eq!(denied(publish_outer(kernel, &plan, &other)), absent);
+    });
+}
+
 /// A step the result never reaches is never run, so what it would need is not asked of anyone,
 /// publisher or runner. The engine's doors only: the double runs every step.
 #[test]

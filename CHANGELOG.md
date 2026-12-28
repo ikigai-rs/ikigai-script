@@ -25,8 +25,8 @@ That a name is published can still be learned by asking for it.
   argument, needs a grant to read or run that script. It must be named itself: behind another
   name for it, only its run grant is derived, and the plan's runs are refused at that step.
   Plans already published keep the grants they derived.
-- **A private script's defaults are no longer filled in from its contract** but by the run, with
-  the same result.
+- **A private script's defaults are no longer filled in from its contract** but by the run. One
+  thing changes: JSON piped to `…:runs` may now give a value for a parameter that has a default.
 - **A public plan's contract still names every grant its run needs**, those of a private script
   it runs included.
 - `plan::derive` alone derives only the run grant for such a step, as `urn:plan:requires` does.
